@@ -134,8 +134,8 @@ test("upload constraints match the multi-dancer revision — PRD §5", () => {
     !/\bone dancer\b(?!\s+or)/i.test(all),
     `upload copy caps the clip at one dancer: ${all}`,
   );
-  // "One to six" is the exact cap (process_clip.MAX_DANCERS = 6).
-  assert.match(all, /several|or a few|one to six/i);
+  // "Up to six" is the exact cap (dancer_select.MAX_MAIN = 6).
+  assert.match(all, /several|or a few|up to six/i);
   // The constraints that ARE real (PRD §3 ingest row, §5) must still be stated.
   assert.match(all, /60 seconds/i);
   assert.match(all, /cuts/i);
