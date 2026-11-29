@@ -32,8 +32,9 @@ export const marketing = {
     lede:
       "Loop the part that trips you up, as short or as long as you like. Slow it down, then build back up to full speed.",
     // Each one enforced in code: MAX_SECONDS in lib/submit.ts and the service,
-    // process_clip.MAX_DANCERS = 6, no accounts (OPEN-DECISIONS D5).
-    facts: ["Up to 60 seconds", "1 to 6 dancers", "Free, no account"],
+    // dancer_select.MAX_MAIN = 6 (more people in frame are left out, not refused),
+    // no accounts (OPEN-DECISIONS D5).
+    facts: ["Up to 60 seconds", "Up to 6 dancers", "Free, no account"],
   },
 
   // The count-off toy beside the headline. A drawn figure at a fixed tempo,
@@ -158,7 +159,7 @@ export const upload = {
   worksBest: [
     "Filmed from the front, on one camera held still.",
     "Up to 60 seconds, with no cuts between shots.",
-    "One to six dancers. You pick whose body you learn from.",
+    "Up to six dancers. You pick whose body you learn from; people watching in the background are left out.",
   ],
 
   // The rights line appears here, once, plainly (DESIGN.md §7d,
