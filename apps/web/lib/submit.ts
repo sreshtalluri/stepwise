@@ -15,6 +15,12 @@ export type Failure = "limit" | "invite" | "refused" | "file" | "unreachable";
 export type Submitted = { jobId: string } | { error: string; kind: Failure };
 
 const MAX_SECONDS = 60;
+/**
+ * Cloudflare's edge refuses a request body over 100 MB before the service sees it
+ * (the service itself allows 200 MB, services/motion-api/api.py MAX_UPLOAD_BYTES),
+ * so the smaller is the real limit: stopped here, before a long upload fails at the end.
+ */
+export const MAX_FILE_BYTES = 100_000_000;
 
 /**
  * Wake the service before the clip is sent. It scales to zero, and its GPU pre-warm
@@ -66,8 +72,17 @@ export async function submitLink(url: string, invite: string): Promise<Submitted
   }
 }
 
-export async function submitFile(file: File): Promise<Submitted> {
+/**
+ * `onProgress` gets the percentage sent, and `signal` cancels the upload (the answer
+ * is then an "unreachable" failure the caller ignores). XHR, not fetch: fetch cannot
+ * report upload progress.
+ */
+export async function submitFile(
+  file: File,
+  { onProgress, signal }: { onProgress?: (pct: number) => void; signal?: AbortSignal } = {},
+): Promise<Submitted> {
   if (!file.type.startsWith("video/")) return { error: copy.errors.wrongType, kind: "file" };
+  if (file.size > MAX_FILE_BYTES) return { error: copy.errors.tooLarge, kind: "file" };
   const seconds = await readDuration(file);
   // A clip whose duration cannot be read is not rejected here: the service
   // normalises with ffprobe and is the authority. Only a confidently over-long
@@ -78,7 +93,15 @@ export async function submitFile(file: File): Promise<Submitted> {
     const body = new FormData();
     // Field name and route both match services/motion-api's `POST /clips`.
     body.append("file", file);
-    const res = await fetch("/api/clips", { method: "POST", body });
+    const res = await new Promise<Response>((ok, fail) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/clips");
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.floor((100 * e.loaded) / e.total));
+      xhr.onload = () => ok(new Response(xhr.responseText, { status: xhr.status }));
+      xhr.onerror = xhr.onabort = () => fail(new Error("upload failed"));
+      signal?.addEventListener("abort", () => xhr.abort());
+      xhr.send(body);
+    });
     // Same rule as the link door: when the service explains the failure
     // (a 429 says when to come back), show its words, not ours.
     if (!res.ok) return failureFrom(res, copy.errors.uploadFailed);

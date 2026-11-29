@@ -25,6 +25,8 @@ export default function UploadPage() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<{ error: string; kind: Failure } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState<number | null>(null);
+  const cancel = useRef<AbortController | null>(null);
   const lastFile = useRef<File | null>(null);
 
   async function go(work: Promise<Submitted>) {
@@ -34,13 +36,16 @@ export default function UploadPage() {
     if ("jobId" in out) router.push(`/job/${encodeURIComponent(out.jobId)}`);
     else {
       setBusy(false);
-      setError(out);
+      setSent(null);
+      if (!cancel.current?.signal.aborted) setError(out);
     }
   }
 
   function send(file: File) {
     lastFile.current = file;
-    void go(submitFile(file));
+    cancel.current = new AbortController();
+    setSent(0);
+    void go(submitFile(file, { onProgress: setSent, signal: cancel.current.signal }));
   }
 
   const chooseFile = () => inputRef.current?.click();
@@ -81,9 +86,14 @@ export default function UploadPage() {
             if (file) send(file);
           }}
         >
-          <b>{copy.choose}</b>
-          <span>{copy.drop}</span>
+          <b>{busy && sent !== null ? copy.sending(sent) : copy.choose}</b>
+          {!(busy && sent !== null) && <span>{copy.drop}</span>}
         </button>
+        {busy && sent !== null && (
+          <button type="button" className="btn btn-ghost" onClick={() => cancel.current?.abort()} style={{ marginTop: 8 }}>
+            {copy.cancel}
+          </button>
+        )}
         <input
           ref={inputRef}
           type="file"

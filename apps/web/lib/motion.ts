@@ -180,12 +180,39 @@ export function regionVisibility(doc: MotionResult, personIndex: number, sampleI
   return out;
 }
 
+/**
+ * The earliest time to draw this dancer at. Every lesson so far marks every joint of
+ * its first sample (t = 0) out of frame, so the opening frame drew a scatter of stubs
+ * and "every part not in frame". A dancer first seen within LEAD_IN_S was there from
+ * the start: hold their first seen sample until then. Seen later is someone walking
+ * in (job_614ba5's third dancer, at 23 s), who stays absent until they do.
+ * ponytail: a fixed 0.2 s; fix the pipeline's first sample and this becomes a no-op.
+ */
+const LEAD_IN_S = 0.2;
+export function drawFrom(doc: MotionResult, personIndex: number): number {
+  const times = doc.sample_times_s;
+  const first = doc.persons[personIndex].samples.findIndex((s) => s.joints.some((j) => j.visibility !== "absent"));
+  return first > 0 && times[first] - times[0] <= LEAD_IN_S ? times[first] : times[0];
+}
+
 /** Plain-language notes for regions that are not drawn, e.g. "left foot not in frame". */
 export function absentNotes(vis: Map<string, Visibility>): string[] {
   return REGIONS.filter((r) => vis.get(r.id) === "absent").map((r) => `${r.label} not in frame`);
 }
 
 /* ------------------------------------------------------------------- dancers */
+
+/**
+ * Text on an accent background: black or white, whichever has the higher WCAG
+ * contrast. The accent is sampled per clip, so no one text colour reads on all of
+ * them (dark text on the teal swatch was 3.4:1); one of the two is always over 4.5:1.
+ */
+export function onAccent(hex: string): "#000" | "#fff" {
+  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const n = parseInt(hex.replace("#", "").slice(0, 6), 16);
+  const L = 0.2126 * lin((n >> 16) / 255) + 0.7152 * lin(((n >> 8) & 255) / 255) + 0.0722 * lin((n & 255) / 255);
+  return (L + 0.05) / 0.05 >= 1.05 / (L + 0.05) ? "#000" : "#fff";
+}
 
 /** DESIGN.md §3 — differ in both hue and lightness, so they survive CVD and sunlight. */
 export const DANCER_COLORS = ["#F2891D", "#1E7A6F", "#C2417E", "#3F51B5"];

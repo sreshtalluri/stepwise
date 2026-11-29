@@ -10,6 +10,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import Stage3D from "../Stage3D";
 import {
   containFit,
+  onAccent,
   cropRegions,
   sampleIndexAt,
   sourceAspect,
@@ -61,7 +62,7 @@ import { SYNC_MAX_MS, SYNC_MIN_MS } from "../../lib/metronome";
 import { useCount, useFrameGrabs } from "./hooks";
 import { CountNumeral } from "./CountNumeral";
 import type { Lesson, PanelId } from "../LessonViewer";
-import { StructureEditor } from "../../../../packages/navigation/src/LessonNavigator";
+import { StructureEditor, TempoButtons } from "../../../../packages/navigation/src/LessonNavigator";
 import "../../../../packages/navigation/src/navigation.css";
 
 export const accentOf = (l: Lesson) => accentForPerson(l.doc, l.selected);
@@ -69,7 +70,7 @@ export const accentOf = (l: Lesson) => accentForPerson(l.doc, l.selected);
 /** The lesson root's class and CSS variables: the accent, and the source frame's aspect for the layout. */
 export const rootProps = (l: Lesson, className: string) => ({
   className: `ls ${className}${l.wide ? " ls-wide" : ""}`,
-  style: { ["--accent" as string]: accentOf(l), ["--ar" as string]: l.aspect },
+  style: { ["--accent" as string]: accentOf(l), ["--on-accent" as string]: onAccent(accentOf(l)), ["--ar" as string]: l.aspect },
 });
 
 // ------------------------------------------------------------------ icons
@@ -111,6 +112,9 @@ const Stage = memo(Stage3D);
  * the camera's is an estimate (DESIGN.md §7h), so it says "SIDE · est.".
  */
 export function AnglePane({ l, angle, focus }: { l: Lesson; angle: ViewId; focus?: boolean }) {
+  // Dragged round, it is no longer the preset it is named after. A new angle starts fresh.
+  const [orbited, setOrbited] = useState(false);
+  useEffect(() => setOrbited(false), [angle]);
   return (
     <div className="ls-pane">
       <Stage
@@ -123,9 +127,10 @@ export function AnglePane({ l, angle, focus }: { l: Lesson; angle: ViewId; focus
         focusRef={focus ? l.focusRef : undefined}
         glbUrls={l.glbUrls}
         showEveryone={l.showEveryone}
+        onOrbit={setOrbited}
       />
-      <span className="ls-tag ls-corner" title={viewLabel(angle, l.mirrored)}>
-        {angle}
+      <span className="ls-tag ls-corner" title={orbited ? copy.views.orbitedHint : viewLabel(angle, l.mirrored)}>
+        {orbited ? copy.views.orbited : angle}
         {l.mirrored && ` · ${copy.views.mirrored}`} · {copy.views.est}
       </span>
     </div>
@@ -919,7 +924,7 @@ export function CountOneTools({ l }: { l: Lesson }) {
           onClick={() => l.tryOne(a.count_one_s)}
           aria-label={copy.countOne.altLabel(a.by)}
         >
-          {a.by > 0 ? `+${a.by}` : `−${-a.by}`}
+          {copy.countOne.altChip(a.by)}
         </button>
       ))}
     </div>
@@ -949,6 +954,36 @@ export function CountOneTools({ l }: { l: Lesson }) {
       </div>
       {!unsure && altRow}
       <span className="ls-hint">{copy.countOne.tapHint}</span>
+    </div>
+  );
+}
+
+/**
+ * The tempo, in plain sight: where the counts came from, then Tap the counts, Half,
+ * Twice, and back to the counts the lesson opened on once anything was changed.
+ */
+export function CountsTools({ l, note }: { l: Lesson; note: string | null }) {
+  return (
+    <div className="ls-group" role="group" aria-labelledby="ls-counts-h">
+      <span className="ls-group-label" id="ls-counts-h">
+        {copy.countsGroup.heading}
+      </span>
+      {note && <span className="ls-hint">{note}</span>}
+      <div className="ls-group-row">
+        <TempoButtons
+          structure={l.structure}
+          onStructureChange={l.editStructure}
+          timeS={l.displayTime}
+          mediaTimeS={() => l.timeRef.current}
+          endS={l.endS}
+          className="ls-chip"
+        />
+        {l.authored && (
+          <button type="button" className="ls-chip" onClick={l.resetCounts}>
+            {copy.countsGroup.reset}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -1043,7 +1078,7 @@ export function DancerPicker({ l, shots }: { l: Lesson; shots: DancerShots }) {
         <button
           type="button"
           className="ls-btn ls-accent ls-start"
-          style={{ ["--accent" as string]: accentForPerson(doc, choice) }}
+          style={{ ["--accent" as string]: accentForPerson(doc, choice), ["--on-accent" as string]: onAccent(accentForPerson(doc, choice)) }}
           onClick={() => {
             l.chooseDancer(choice);
             l.setPickerOpen(false);
@@ -1161,6 +1196,7 @@ export function MoreContent({ l, extra }: { l: Lesson; extra?: React.ReactNode }
         </button>
       </div>
       <CountOneTools l={l} />
+      <CountsTools l={l} note={counts ?? copy.countsGroup.mine(perMinute)} />
       {l.multi && (
         <div className="ls-group">
           <span className="ls-group-label">{copy.views.dancer}</span>
@@ -1199,7 +1235,6 @@ export function MoreContent({ l, extra }: { l: Lesson; extra?: React.ReactNode }
         {l.doc.grounding.status === "none" && <p>{copy.help.noFloor}</p>}
         {l.absent.length > 0 && <p>{l.absent.join(", ")}.</p>}
         {l.follow && l.crop.clipped && <p>{copy.help.clipped}</p>}
-        {counts && <p>{counts}</p>}
         <p className="ls-keys">{copy.help.keys}</p>
         <StructureEditor
           result={l.doc}
@@ -1231,14 +1266,20 @@ export function useLessonKeys(l: Lesson) {
   const ref = useRef(l);
   ref.current = l;
   useEffect(() => {
+    let clicked: Element | null = null;
+    const onPointer = (e: PointerEvent) => void (clicked = (e.target as Element | null)?.closest?.("button") ?? null);
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Tab") clicked = null;
       const el = e.target as HTMLElement | null;
       if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const x = ref.current;
       const k = e.key.toLowerCase();
       if (e.code === "Space") {
-        if (el?.tagName === "BUTTON") return; // the focused button gets its own space
+        // A button reached by Tab gets its own space. One that was only clicked keeps
+        // focus too (Chromium), and Space there plays and pauses. (:focus-visible
+        // cannot tell them apart: Chromium turns it on at the first key press.)
+        if (el?.tagName === "BUTTON" && el !== clicked) return;
         e.preventDefault();
         x.togglePlay();
       } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -1255,7 +1296,11 @@ export function useLessonKeys(l: Lesson) {
       else if (k === "l") (x.loop ? x.setLoop(null) : x.stepLoop(0));
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPointer, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointer, true);
+    };
   }, []);
 }
 

@@ -11,6 +11,7 @@ import {
   sampleIndexAt,
   regionVisibility,
   absentNotes,
+  drawFrom,
   dancerColor,
   bodyTrack,
   presetScreenAxes,
@@ -194,6 +195,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
   }, [doc, personIndex, selectedIndex, ramp, look]);
 
   const lastIndex = useRef(-1);
+  const from = useMemo(() => drawFrom(doc, personIndex), [doc, personIndex]);
 
   // Mirroring flips the winding order, so the correct facing side flips with it.
   useEffect(() => {
@@ -292,7 +294,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
   useFrame((_, delta) => {
     // Not drawn and never the selected one (so no focus box to write): skip the work.
     if (look === "hidden") return;
-    const t = timeRef.current ?? 0;
+    const t = Math.max(timeRef.current ?? 0, from);
     mixer.setTime(t);
 
     // Placement BEFORE anything reads a world position: the focus box below, and
@@ -762,6 +764,8 @@ export interface Stage3DProps {
   onAbsent?: (notes: string[]) => void;
   /** DESIGN.md §10: double-tap returns to the camera view. */
   onResetView?: () => void;
+  /** True when the learner drags the view round, false when a double-tap puts it back. */
+  onOrbit?: (moved: boolean) => void;
   /**
    * One GLB URL per entry in `doc.persons`, already resolved by the caller — asset
    * ids in the contract are deliberately not URLs. Keyed by PERSON, which the
@@ -789,6 +793,7 @@ export default function Stage3D({
   focusRef: externalFocusRef,
   onAbsent,
   onResetView,
+  onOrbit,
   glbUrls,
   overlay = false,
   showEveryone = false,
@@ -809,6 +814,7 @@ export default function Stage3D({
       camera={{ fov: 34, position: [0, 1.4, 3.2] }}
       onDoubleClick={() => {
         onResetView?.();
+        onOrbit?.(false);
         setResetKey((k) => k + 1);
       }}
       gl={{ antialias: true, alpha: overlay }}
@@ -863,6 +869,7 @@ export default function Stage3D({
         maxPolarAngle={1.52}
         minDistance={0.4}
         maxDistance={9}
+        onStart={() => onOrbit?.(true)}
       />}
     </Canvas>
   );
