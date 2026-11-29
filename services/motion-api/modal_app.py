@@ -280,7 +280,7 @@ cv_image = (
         "--no-build-isolation --no-deps",
     )
     # Last build step on purpose: a new layer here rebuilds nothing above it.
-    .pip_install("sentry-sdk>=2.35")
+    .pip_install("sentry-sdk>=2.35,<3")
     # The two things every cold start used to download (docs/research/
     # pipeline-latency.md #2), fetched once here instead, pinned, and put
     # exactly where the runtime code already looks first -- so no job ever
@@ -973,7 +973,7 @@ gltf_image = (
     .pip_install("jsonschema", "pydantic")
     # export_clip_gltf now writes the job's terminal status itself (run_clip no
     # longer waits on it), so its failures are reported from here. Own layer.
-    .pip_install("sentry-sdk>=2.35")
+    .pip_install("sentry-sdk>=2.35,<3")
     .add_local_file(OBSERVABILITY_PY, "/app/observability.py")
     # Mounted at container start, same pattern as cv_image's VENDOR_DIR --
     # editing region_mask.py doesn't force a rebuild of the layers above.
@@ -1224,7 +1224,7 @@ sweeper_image = (
     modal.Image.debian_slim(python_version="3.12")
     # psycopg + analytics.py (and the two modules it imports): the 13-month
     # roll-up of analytics events runs in the same daily sweep.
-    .pip_install("boto3", "sentry-sdk>=2.35", "psycopg[binary]>=3.2")
+    .pip_install("boto3", "sentry-sdk>=2.35,<3", "psycopg[binary]>=3.2")
     .add_local_file(os.path.join(os.path.dirname(__file__), "retention.py"),
                     "/app/retention.py")
     .add_local_file(os.path.join(os.path.dirname(__file__), "analytics.py"), "/app/analytics.py")
