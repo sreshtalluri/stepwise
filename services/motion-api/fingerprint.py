@@ -123,6 +123,10 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def probe_available() -> bool:
+    return _FFPROBE is not None
+
+
 def probe_duration_s(path: str) -> float | None:
     if not _FFPROBE:
         return None

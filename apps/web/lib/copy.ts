@@ -175,6 +175,8 @@ export const upload = {
     // Over lib/submit.ts MAX_FILE_BYTES (the edge's 100 MB), or a 413: the
     // service's own detail is a bare "Clip is too large.".
     tooLarge: "That file is over 100 MB. Export it at a smaller size and try again.",
+    // Over lib/submit.ts MAX_DIRECT_BYTES, the most a direct upload takes.
+    tooLargeDirect: "That file is over 500 MB. Export it at a smaller size and try again.",
   },
 
   /** While the file goes up (app/upload/page.tsx). */

@@ -136,7 +136,7 @@ async def _prewarm_gpu(request: Request, call_next):
     """
     token = None
     if request.method == "POST" and (
-            request.url.path == "/clips"
+            request.url.path in ("/clips", "/clips/finalize")  # finalize: overlaps the R2 read
             or (request.url.path == "/clips/link"
                 and ingest.invite_code_ok(request.headers.get("x-invite-code")))):
         try:
@@ -548,9 +548,12 @@ async def upload_clip(http: Request, file: UploadFile = File(...)) -> DispatchRe
     return await run_in_threadpool(_ingest_upload, tmp_path, http)
 
 
-def _ingest_upload(tmp_path: str, http: Request) -> DispatchResponse:
+def _ingest_upload(tmp_path: str, http: Request, clip_id: str | None = None,
+                   max_seconds: float | None = None) -> DispatchResponse:
     try:
         fp = fingerprint.fingerprint(tmp_path)
+        if max_seconds is not None:
+            _refuse_unreadable_or_long(fp, max_seconds)
         if not fp["frames"]:
             # Degraded, but not silently: without ffmpeg only byte-identical
             # re-uploads dedupe. Never a wrong match, just fewer matches.
@@ -565,9 +568,85 @@ def _ingest_upload(tmp_path: str, http: Request) -> DispatchResponse:
             return DispatchResponse(clip_id=existing["clip_id"],
                                     job_id=existing["job_id"], deduplicated=True)
 
-        return _store_and_dispatch(tmp_path, uuid.uuid4().hex, fp, http)
+        return _store_and_dispatch(tmp_path, clip_id or uuid.uuid4().hex, fp, http)
     finally:
         os.unlink(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Direct upload: browser -> R2 (presigned PUT) -> POST /clips/finalize.
+#
+# A body through the Worker is capped at 100 MB by Cloudflare, and a 3-minute
+# phone video is 225-380 MB. So a big file goes straight to R2, and finalize
+# takes it from there into the very same path as POST /clips (_ingest_upload:
+# fingerprint, quarantine, dedupe, the rate-limit charge, store, dispatch), so
+# every rule an upload obeys, this obeys. With R2 not configured there is no
+# direct door (404) and the web sends the file the old way.
+# ---------------------------------------------------------------------------
+
+# The largest clip finalize takes in (apps/web lib/submit.ts MAX_DIRECT_BYTES).
+MAX_DIRECT_UPLOAD_BYTES = 500 * 1024 * 1024
+DIRECT_UPLOAD_TTL_S = 3600
+_HEX32 = set("0123456789abcdef")
+
+
+class DirectUpload(BaseModel):
+    clip_id: str
+    upload_url: str
+    max_bytes: int
+
+
+class FinalizeRequest(BaseModel):
+    clip_id: str
+
+
+def _refuse_unreadable_or_long(fp: dict, max_seconds: float) -> None:
+    """ffprobe's answer, before any GPU: a file it cannot read as a video, or a
+    clip over the cap, is refused in job-status's error shape (like a link)."""
+    seconds = fp.get("duration_s")
+    if seconds is None and fingerprint.probe_available():
+        raise _refuse(ingest.FetchRefused(
+            "not_a_video", "That file is not a video we can read. Try exporting it again as an MP4.", False))
+    if seconds is not None and seconds > max_seconds + 0.5:
+        raise _refuse(ingest.FetchRefused(
+            "clip_too_long", f"That video is {int(seconds)} seconds. Up to {int(max_seconds)} works -- "
+            "trim it to the part you want to learn and upload that.", False))
+
+
+@app.post("/clips/direct", response_model=DirectUpload)
+def start_direct_upload(http: Request) -> DirectUpload:
+    if not storage.enabled():
+        raise HTTPException(404, "Direct upload is not available.")
+    _limited(http)  # check only: told now, not after sending 300 MB
+    clip_id = uuid.uuid4().hex
+    return DirectUpload(clip_id=clip_id, max_bytes=MAX_DIRECT_UPLOAD_BYTES,
+                        upload_url=storage.upload_url(storage.incoming_key(clip_id), DIRECT_UPLOAD_TTL_S))
+
+
+@app.post("/clips/finalize", response_model=DispatchResponse)
+def finalize_direct_upload(request: FinalizeRequest, http: Request) -> DispatchResponse:
+    clip_id = request.clip_id
+    if not storage.enabled() or len(clip_id) != 32 or not set(clip_id) <= _HEX32:
+        raise HTTPException(404, "That upload is not there. Send the clip again.")
+    key = storage.incoming_key(clip_id)
+    size = storage.size(key)
+    if size is None:
+        raise HTTPException(404, "That upload is not there. Send the clip again.")
+    tmp_path = None
+    try:
+        _refuse_if_removed(clip_id)
+        if size > MAX_DIRECT_UPLOAD_BYTES:
+            raise HTTPException(413, "Clip is too large.")
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
+            tmp_path = tmp.name
+        storage.client().download_file(storage.bucket(), key, tmp_path)
+    except BaseException:
+        if tmp_path:
+            os.unlink(tmp_path)
+        raise
+    finally:
+        storage.delete(key)  # taken in or refused, it is not kept here
+    return _ingest_upload(tmp_path, http, clip_id=clip_id, max_seconds=ingest.MAX_CLIP_SECONDS)
 
 
 # ---------------------------------------------------------------------------
