@@ -2124,7 +2124,7 @@ def sweep_expired(dry_run: bool = False):
 
 
 def _sweep_expired(dry_run: bool):
-    """Retention, on a clock. Three jobs, all of which only ever delete.
+    """Retention, on a clock. Four jobs, all of which only ever delete.
 
     **1. Reap superseded npz files.** A clip whose `.motion-result.json.gz`
     exists has nothing left that reads its npz, so the npz goes. Deliberately
@@ -2189,6 +2189,12 @@ def _sweep_expired(dry_run: bool):
     leftovers = sorted(c for c in removed if f"{c}.mp4" in uploads_listing or any(
         n != f"{c}.removed.json" and n.startswith((f"{c}.", f"{c}_track", f"job_{c}."))
         for n in listing))
+    # **4. Erase typed text from old tombstones** (retention.TOMBSTONE_TEXT_DAYS).
+    # The listing's mtime picks the candidates, so only a tombstone old enough
+    # is read; erasing rewrites it, which restarts its mtime and keeps it out
+    # of tomorrow's list.
+    old_tombs = sorted(c for c in removed if now - listing[f"{c}.removed.json"].mtime
+                       >= retention.TOMBSTONE_TEXT_DAYS * 86400)
 
     print(f"sweep: {len(reap_npz)} superseded npz, {len(expired)} lessons past "
           f"{retention.TTL_DAYS}d since last open, {len(live) - len(expired)} kept "
@@ -2202,7 +2208,7 @@ def _sweep_expired(dry_run: bool):
     if dry_run:
         return {"dry_run": True, "would_reap_npz": reap_npz, "events": events,
                 "would_expire": sorted(expired), "would_resweep": leftovers,
-                "kept": len(live) - len(expired)}
+                "would_check_tombstone_text": old_tombs, "kept": len(live) - len(expired)}
 
     for clip_id in reap_npz:
         retention.remove_if_present(results, f"/{clip_id}.npz")
@@ -2212,10 +2218,12 @@ def _sweep_expired(dry_run: bool):
         retention.delete_clip(uploads, results, clip_id, f"job_{clip_id}", "expired")
     for clip_id in leftovers:
         retention.delete_clip(uploads, results, clip_id, f"job_{clip_id}", "")  # keeps the tombstone
+    erased = [c for c in old_tombs if retention.erase_tombstone_text(results, c, now)]
     # No commit(): every delete above went through the client API and is
     # already durable. See retention.delete_clip.
     return {"dry_run": False, "reaped_npz": reap_npz, "events": events,
-            "expired": sorted(expired), "resweep": leftovers, "kept": len(live) - len(expired)}
+            "expired": sorted(expired), "resweep": leftovers, "erased_tombstone_text": erased,
+            "kept": len(live) - len(expired)}
 
 
 def _rollup_events(dry_run: bool) -> dict:

@@ -108,11 +108,14 @@ def ensure_not_removed(results_volume, clip_id: str, reload: bool = False) -> No
 
 
 def write_tombstone(results_volume, clip_id: str, reason: str,
-                    relationship: str | None = None, quarantined: bool = False) -> bool:
+                    relationship: str | None = None, quarantined: bool = False,
+                    notice: dict | None = None) -> bool:
     """Write the tombstone if there is none yet. True if this call wrote it.
 
     An existing one is never rewritten: its timestamp and the requester's
-    reason are the record, and a later sweep must not overwrite them.
+    reason are the record, and a later sweep must not overwrite them (only
+    `erase_tombstone_text` blanks the typed parts, after TOMBSTONE_TEXT_DAYS).
+    `notice` is a copyright notice from the removal dialog (api.CopyrightNotice).
     `quarantined` marks a report of illegal sexual content: from then on every
     sweep of this lesson MOVES its bytes to quarantine instead of deleting them
     (see `quarantine_clip`).
@@ -124,6 +127,34 @@ def write_tombstone(results_volume, clip_id: str, reason: str,
         tomb["relationship"] = relationship
     if quarantined:
         tomb["quarantined"] = True
+    if notice:
+        tomb["notice"] = notice
+    write_json(results_volume, tombstone_path(clip_id), tomb)
+    return True
+
+
+# What a person typed into a removal -- `reason`, and a copyright notice's
+# name, email, address and work -- is erased from the tombstone this long after
+# the removal. The tombstone itself (time, category) stays, so the link keeps
+# answering 410. Three years: system-review-2026-09.md row 16's figure, and the
+# time a copyright claim can still be brought in (17 U.S.C. 507(b)). /privacy
+# says so (apps/web/lib/copy.ts privacy, "How long we keep it").
+TOMBSTONE_TEXT_DAYS = 3 * 365
+
+
+def erase_tombstone_text(results_volume, clip_id: str, now: float | None = None) -> bool:
+    """Blank a tombstone's typed text once it is TOMBSTONE_TEXT_DAYS old. True
+    if this call erased something. The sweeper's own "expired" is not typed by
+    anyone and stays."""
+    now = time.time() if now is None else now
+    tomb = read_json(results_volume, tombstone_path(clip_id))
+    if not tomb or now - tomb.get("removed_at", now) < TOMBSTONE_TEXT_DAYS * 86400:
+        return False
+    if tomb.get("reason") in ("", "expired", None) and "notice" not in tomb:
+        return False
+    tomb.pop("notice", None)
+    if tomb.get("reason") != "expired":
+        tomb["reason"] = ""
     write_json(results_volume, tombstone_path(clip_id), tomb)
     return True
 

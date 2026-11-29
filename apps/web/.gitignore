@@ -7,3 +7,5 @@ next-env.d.ts
 *.tsbuildinfo
 # Derived from packages/motion-contract/fixtures by `npm run assets`.
 public/fixtures/
+# Switzer, fetched by scripts/fetch-fonts.mjs: its licence forbids committing it.
+app/fonts/*.woff2

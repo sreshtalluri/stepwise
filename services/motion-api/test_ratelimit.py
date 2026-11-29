@@ -195,6 +195,25 @@ def test_retry_stops_after_two(api):  # noqa: F811
 
 
 @needs_pg
+def test_fetches_are_capped_per_platform_for_everyone(store, db, monkeypatch):
+    """legal-public-learning.md §6(b)5: one rolling-hour cap per host, shared
+    by every IP; a refusal records nothing; the rows hold the host only."""
+    monkeypatch.setenv("STEPWISE_LIMIT_FETCH_HOST_HOUR", "2")
+    db.execute("INSERT INTO events (name, occurred_at, props) "
+               "VALUES ('fetch', now() - interval '61 minutes', '{\"host\": \"tiktok\"}')")  # aged out
+    ratelimit.charge_fetch("tiktok")
+    ratelimit.charge_fetch("tiktok")
+    with pytest.raises(ratelimit.Limited) as e:
+        ratelimit.charge_fetch("tiktok")
+    assert e.value.code == "fetch_limit_reached" and "TikTok" in e.value.message
+    assert "as a file" in e.value.message and 60 <= e.value.retry_after <= 3600
+    ratelimit.charge_fetch("youtube")  # the other platform is unaffected
+    rows = db.execute("SELECT props, day_hash, clip_id FROM events WHERE name = 'fetch' "
+                      "AND occurred_at > now() - interval '1 hour' ORDER BY id").fetchall()
+    assert rows == [({"host": "tiktok"}, None, None)] * 2 + [({"host": "youtube"}, None, None)]
+
+
+@needs_pg
 def test_check_refuses_like_charge_but_records_nothing(store, db, monkeypatch):
     monkeypatch.setenv("STEPWISE_LIMIT_IP_HOUR", "1")
     ratelimit.check("9.9.9.9")

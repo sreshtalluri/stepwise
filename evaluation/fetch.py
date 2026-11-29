@@ -8,6 +8,7 @@ so every GPU run reads the same bytes without re-downloading.
     python evaluation/fetch.py --status         # what is actually in the Volume
     python evaluation/fetch.py solo-03          # fetch one clip
     python evaluation/fetch.py --all            # fetch everything with a URL
+    python evaluation/fetch.py --prune [--yes]  # delete videos no longer in the manifest
 
 Downloading happens locally via yt-dlp, then uploads to the Volume. Local
 because platform rate-limiting and bot checks are far worse from datacenter IPs.
@@ -69,6 +70,20 @@ def cmd_status() -> None:
     print(r.stdout)
 
 
+def cmd_prune(clips: list[dict], yes: bool) -> None:
+    """Retention (README "Retention"): a video stays only while its entry is in
+    clips.yaml. Lists what would go; deletes only with --yes."""
+    import modal
+    vol = modal.Volume.from_name(VOLUME)
+    keep = {f"{c['id']}.mp4" for c in clips}
+    stale = sorted(n for n in (e.path.lstrip("/") for e in vol.listdir("/")) if n not in keep)
+    for name in stale:
+        print(f"{'deleting' if yes else 'would delete'} {name}")
+        if yes:
+            vol.remove_file(f"/{name}")
+    print(f"{len(stale)} not in {MANIFEST.name}" + ("" if yes or not stale else "; run again with --yes"))
+
+
 def fetch_one(clip: dict) -> bool:
     cid, url = clip["id"], clip.get("url")
     if not url:
@@ -118,6 +133,8 @@ def main() -> None:
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--prune", action="store_true")
+    ap.add_argument("--yes", action="store_true", help="with --prune: really delete")
     args = ap.parse_args()
 
     clips = load_manifest()
@@ -127,6 +144,8 @@ def main() -> None:
         return cmd_list(clips)
     if args.status:
         return cmd_status()
+    if args.prune:
+        return cmd_prune(clips, args.yes)
 
     targets = clips if args.all else [by_id[i] for i in args.ids if i in by_id]
     missing = [i for i in args.ids if i not in by_id]

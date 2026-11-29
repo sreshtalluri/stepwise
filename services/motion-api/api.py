@@ -67,12 +67,12 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 import modal
 from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from starlette.concurrency import run_in_threadpool
 
 import analytics
@@ -485,47 +485,29 @@ def _store_and_dispatch(tmp_path: str, clip_id: str, fp: dict, http: Request,
     entry = dict(fp, clip_id=clip_id, job_id=job_id, created_at=time.time())
     if source_key:
         entry["source_key"] = source_key
-    retention.update_index(results_volume, lambda entries: entries + [entry])
+    rival: list[dict] = []
 
-    # The race, handled rather than assumed away. Two people pasting the same
-    # link at the same moment both get this far, because the index entry that
-    # would have stopped the second one is written after a multi-second
-    # download. They agree on clip_id (it is derived from the link), so they
-    # can never produce two lessons -- the worst case is one wasted GPU run.
-    # This read closes most of that window: if the first job has already
-    # written its "queued" document, the second request adopts it instead of
-    # spawning again.
-    #
-    # ponytail: best-effort, and deliberately so. run_clip writes that document
-    # from inside a container via a mounted Volume, so there is a real
-    # propagation delay in which this read returns nothing for a job that does
-    # exist -- the same read-after-write window run_clip's own `uploads.reload()`
-    # exists for. Losing the race costs $0.08 and produces no wrong state, so
-    # the honest fix (a lease in a store with compare-and-set) is not worth
-    # standing up a second storage system for. Revisit if duplicate spawns show
-    # up in practice.
-    #
-    # Deliberately a Volume read and NOT `jobstore.read_status`, even under
-    # STEPWISE_JOB_BACKEND=postgres. This asks one question -- "has run_clip
-    # started and written its own status document" -- and only the worker
-    # writes that document (jobstore.py: the worker still writes the Volume
-    # JSON through migration step 3). `record_dispatch` above inserts a
-    # `queued` row for THIS request, so reading the row back here would find
-    # our own insert and adopt a job nobody ever spawned.
-    if _volume_read_json(results_volume, f"/{job_id}.job-status.json") is not None:
-        print(f"[dispatch] {job_id} is already running -- adopting it, not spawning again")
-        return DispatchResponse(clip_id=clip_id, job_id=job_id, deduplicated=True)
-
-    # A link's clip_id is derived, so it can be taken down by someone else
-    # while this request was downloading and storing: the caller checked the
-    # tombstone before the download, but the lesson was removed since. This is
-    # the job_6037 shape -- a lesson's bytes written after its removal -- and
-    # the answer is to take back what was just written and not spend a GPU.
-    # An uploaded file's clip_id is a fresh uuid4 nobody else can know yet, so
-    # it skips the extra read.
-    if source_key and retention.is_removed(results_volume, clip_id):
+    def claim(entries):
+        # The race, handled rather than assumed away. Two people pasting the
+        # same link at the same moment both get this far, because the index
+        # entry that would have stopped the second one is written after a
+        # multi-second download, and their clip_ids are random (tracker 13).
+        # The index lock makes this check-and-append atomic: whoever is second
+        # finds the first one's entry here and adopts that lesson, so one link
+        # is still one lesson and one takedown. The worst case is one wasted
+        # download, never a GPU run.
+        # ponytail: without Postgres there is no lock, so two simultaneous
+        # pastes can make two lessons of one link. Production has the lock.
+        if source_key:
+            rival.extend(e for e in entries if e.get("source_key") == source_key and _usable(e))
+            if rival:
+                return None
+        return entries + [entry]
+    retention.update_index(results_volume, claim)
+    if rival:
+        print(f"[dispatch] {source_key} became {rival[0]['clip_id']} while we fetched -- adopting it")
         retention.delete_clip(uploads_volume, results_volume, clip_id, job_id, "")
-        raise HTTPException(410, "This lesson was removed and is not coming back.")
+        return DispatchResponse(clip_id=rival[0]["clip_id"], job_id=rival[0]["job_id"], deduplicated=True)
 
     _dispatch_run(http, clip_id=clip_id, job_id=job_id, beats_call_id=_spawn_counts(clip_id))
     return DispatchResponse(clip_id=clip_id, job_id=job_id)
@@ -610,29 +592,6 @@ def _refuse(e: ingest.FetchRefused) -> HTTPException:
     return HTTPException(422, detail={"error": e.as_error()})
 
 
-def _clip_id_for_source(key: str) -> str:
-    """One canonical clip_id per source link.
-
-    Derived, not minted, and this is load-bearing: it is what makes two people
-    pasting the same link at the same moment land on one lesson even when the
-    index lookup that should have caught it loses the race. One lesson means
-    one takedown -- a removal reaches everyone who pasted that link, which is
-    the whole argument for content-addressing in the first place
-    (OPEN-DECISIONS.md D7).
-
-    **The trade, stated rather than buried.** An uploaded clip's link is a
-    128-bit uuid4 and is not guessable. A link-ingested clip's is derivable by
-    anyone who knows the source URL. For the invite-only pilot that is a small
-    exposure on already-public source material, and it cuts the useful way too:
-    a dancer who finds their own TikTok reconstructed here can reach the
-    removal path without needing anyone to hand them a link. It is not the
-    right property for a public launch with no accounts, because today anyone
-    holding a lesson link can remove it (D5/D7). Recorded in
-    docs/research/link-ingestion.md as a D5 dependency, not smuggled in.
-    """
-    return hashlib.sha256(key.encode()).hexdigest()[:32]  # uuid4().hex's shape
-
-
 @app.post("/clips/link", response_model=DispatchResponse)
 def ingest_clip_link(request: LinkRequest, http: Request,
                      x_invite_code: str | None = Header(default=None)) -> DispatchResponse:
@@ -674,6 +633,10 @@ def ingest_clip_link(request: LinkRequest, http: Request,
     # Before the download, not only at dispatch: an IP already over its limit
     # would otherwise still cost us a fetch per attempt.
     _limited(http)
+    try:
+        ratelimit.charge_fetch(key.split(":", 1)[0])  # the platform's cap, for everyone
+    except ratelimit.Limited as e:
+        raise _too_many(e) from None
 
     fd, tmp_path = tempfile.mkstemp(suffix=".mp4")
     os.close(fd)
@@ -715,16 +678,13 @@ def ingest_clip_link(request: LinkRequest, http: Request,
             return DispatchResponse(clip_id=existing["clip_id"],
                                     job_id=existing["job_id"], deduplicated=True)
 
-        clip_id = _clip_id_for_source(key)
-        if _volume_read_json(results_volume, f"/{clip_id}.removed.json") is not None:
-            # This link was turned into a lesson and that lesson was taken
-            # down. D7 decided a re-upload of removed content is reconstructed
-            # afresh rather than blocked, because keeping a blocklist means
-            # retaining a derivative of exactly what someone asked us to
-            # delete. A fresh random clip_id makes that true here too -- the
-            # tombstone keeps its own id and its own 410 forever.
-            clip_id = uuid.uuid4().hex
-        return _store_and_dispatch(tmp_path, clip_id, fp, http, source_key=key, credit=credit)
+        # Random, like an upload's (tracker 13, legal-public-learning.md
+        # §6(b)3): a link lesson's id used to be derived from the source URL,
+        # so anyone who knew the TikTok could find or remove the lesson. The
+        # index's source_key is what still makes the same link one lesson
+        # (_find_by_source above, the claim in _store_and_dispatch). Lessons
+        # made before this keep their derived ids.
+        return _store_and_dispatch(tmp_path, uuid.uuid4().hex, fp, http, source_key=key, credit=credit)
     finally:
         os.unlink(tmp_path)
 
@@ -1409,6 +1369,24 @@ def get_asset(asset_id: str) -> Response:
 # sweep, and the tombstone means the TTL sweeper skips it forever after.
 # ---------------------------------------------------------------------------
 
+def _text(max_length: int):
+    return Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=max_length)]
+
+
+class CopyrightNotice(BaseModel):
+    """The 17 U.S.C. 512(c)(3)(A) elements: (i) the signature is `name`,
+    typed; (ii) `work`; (iii) the material is the lesson being removed, which
+    the server already knows and adds as `lesson`; (iv) `email` and `address`;
+    (v) `good_faith`; (vi) `accurate_and_authorised`. Literal[True]: an
+    unticked statement is not a notice, so it is a 422, not a removal."""
+    work: _text(1000)
+    name: _text(200)
+    email: _text(320)
+    address: str = Field("", max_length=500)
+    good_faith: Literal[True]
+    accurate_and_authorised: Literal[True]
+
+
 class RemovalRequest(BaseModel):
     # Plain boxes, none of them a legal category: the dancer (no copyright
     # claim, the person most likely to ask -- rights-and-privacy.md 6.1),
@@ -1424,6 +1402,16 @@ class RemovalRequest(BaseModel):
     # disputes a removal can read why); never sent to Sentry or the events
     # table, where it could carry a name or a handle.
     reason: str = Field("", max_length=500)
+    # Optional, and only with `i_own_the_rights`: a formal copyright notice
+    # (system-review-2026-09.md row 16). The lesson still goes at once; the
+    # notice is kept on the tombstone only, for retention.TOMBSTONE_TEXT_DAYS.
+    notice: Optional[CopyrightNotice] = None
+
+    @model_validator(mode="after")
+    def _notice_goes_with_the_rights_box(self):
+        if self.notice is not None and self.relationship != "i_own_the_rights":
+            raise ValueError("a copyright notice goes with i_own_the_rights")
+        return self
 
 
 class RemovalResponse(BaseModel):
@@ -1449,7 +1437,9 @@ def remove_lesson(clip_id: str, request: RemovalRequest, http: Request) -> Remov
     performance record, the last-access marker, the job status and job meta,
     and the content fingerprint. What is left is a tombstone holding a
     timestamp, the relationship category and whatever reason the requester
-    chose to type (500 chars max) -- nothing derived from the video.
+    chose to type (500 chars max), plus a copyright notice if one was sent --
+    nothing derived from the video. The typed parts are erased after
+    retention.TOMBSTONE_TEXT_DAYS by the daily sweep.
 
     Because uploads are deduplicated, there is exactly one canonical copy of a
     given clip, so this removes it for everyone who uploaded it rather than for
@@ -1479,7 +1469,8 @@ def remove_lesson(clip_id: str, request: RemovalRequest, http: Request) -> Remov
     except ratelimit.Limited as e:
         raise _too_many(e) from None
 
-    outcome = _take_down(clip_id, job_id, request.reason.strip(), request.relationship, quarantine)
+    notice = request.notice and dict(request.notice.model_dump(), lesson=f"/lesson/{job_id}")
+    outcome = _take_down(clip_id, job_id, request.reason.strip(), request.relationship, quarantine, notice)
     return RemovalResponse(clip_id=clip_id, removed=outcome["deleted"],
                            already_absent=outcome["already_absent"])
 
@@ -1505,14 +1496,15 @@ def _alert_abuse_report(clip_id: str, relationship: str, what: str) -> None:
                           "web", level="fatal", relationship=relationship, clip_id=clip_id)
 
 
-def _take_down(clip_id: str, job_id: str, reason: str, relationship: str, quarantine: bool) -> dict:
+def _take_down(clip_id: str, job_id: str, reason: str, relationship: str, quarantine: bool,
+               notice: dict | None = None) -> dict:
     """The removal itself, for the public dialog and the owner alike."""
     # Tombstone first: every writer stops at its next check from this instant.
     # Then stop the work that is still running, then delete what exists.
     # (delete_clip would write the tombstone itself; doing it here puts the
     # cancel between the two.) A quarantine's words go in its manifest only.
     retention.write_tombstone(results_volume, clip_id, "" if quarantine else reason, relationship,
-                              quarantined=quarantine)
+                              quarantined=quarantine, notice=notice)
     _cancel_inflight(job_id)
     if quarantine:
         # Alert before the move, so the owner hears about the report even if
@@ -1537,10 +1529,15 @@ def _take_down(clip_id: str, job_id: str, reason: str, relationship: str, quaran
     _NOT_REMOVED.pop(job_id, None)
     if not quarantine:
         print(f"[removal] {clip_id}: deleted {len(outcome['deleted'])} artifacts ({relationship})")
-        # The owner's alert. Ids and the category only -- the free-text reason is
-        # on the tombstone and deliberately not here.
+        # The owner's alert. Ids and the category only -- the free-text reason
+        # and a copyright notice's details are on the tombstone and
+        # deliberately not here; `copyright_notice` says there is one to read.
+        # ponytail: no email channel exists, so the owner reads the notice with
+        # `modal volume get stepwise-results /{clip_id}.removed.json`. Send it
+        # to the contact address if a mail sender is ever added.
+        tags = {"copyright_notice": "yes"} if notice else {}
         observability.message("lesson removed", "web", level="warning",
-                              relationship=relationship, clip_id=clip_id)
+                              relationship=relationship, clip_id=clip_id, **tags)
     return outcome
 
 

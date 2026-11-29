@@ -71,7 +71,8 @@ test("no exclamation marks and no emoji as icons — DESIGN.md §11", () => {
 
 test("sentence case — no ALL-CAPS labels, DESIGN.md §5", () => {
   for (const [path, line] of lines) {
-    const shouty = line.match(/\b[A-Z]{3,}\b/g);
+    // DMCA is the law's name, which is how a rights holder looks for it.
+    const shouty = line.match(/\b(?!DMCA\b)[A-Z]{3,}\b/g);
     assert.equal(
       shouty,
       null,
@@ -100,6 +101,43 @@ test("no overclaim about unseen motion — DESIGN.md §7h", () => {
       );
     }
   }
+});
+
+test("copy sells the 3D and the counts, never the song or any TikTok — audio-rights-paths.md §5", () => {
+  // Capitol v. Vimeo (2d Cir. 2025): encouraging users to bring infringing
+  // music "should trigger forfeiture" of the safe harbour was left open, so
+  // nothing here may pitch the music or every dance on a platform.
+  const inducement = [
+    // "Counts proposed from the music" describes the analysis, not the offer.
+    /\b(with|keeps?|plays?|includes?|hear|get) (the |its |your )?(original |full )?(song|music|track)s?\b/i,
+    /\b(free|any|every) (song|music|track)s?\b/i,
+    /\b(any|every) (tiktok|youtube|trend|trending|viral)\b/i,
+    /\b(any|every) (tiktok |youtube )?dances?\b/i,
+    /\bupload any\b/i,
+  ];
+  for (const [path, line] of lines) {
+    for (const pattern of inducement) assert.ok(!pattern.test(line), `${path} sells the music or the platform (${pattern}): ${line}`);
+  }
+});
+
+test("the copyright section names the agent only once one is registered — legal tracker 10, 34", () => {
+  const section = copy.privacy.sections.find((s) => s.heading === "Copyright notices (DMCA)");
+  assert.ok(section, "/privacy has a copyright section");
+  const text = section.items.join(" ");
+  const listed = Object.values(copy.dmcaAgent).every((v) => v.trim() !== "");
+  if (listed) assert.match(text, new RegExp(copy.dmcaAgent.email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  else {
+    assert.doesNotMatch(text, /designated agent/);
+    assert.ok(text.includes(copy.privacy.contact), "with no agent, the contact address takes notices");
+  }
+  assert.match(text, /Counter-notice/);
+  assert.match(text, /under penalty of perjury/);
+  // The removal form stays on the last section (app/privacy/page.tsx).
+  assert.equal(copy.privacy.sections.at(-1)?.heading, "Removing a lesson");
+  // Each 512(c)(3) statement is in the dialog.
+  assert.match(copy.removal.notice.goodFaith, /good faith/);
+  assert.match(copy.removal.notice.sworn, /penalty of perjury/);
+  assert.match(copy.removal.notice.name, /signature/);
 });
 
 test("the case-1 claim is not undersold — DESIGN.md §7h", () => {
