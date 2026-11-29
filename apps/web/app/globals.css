@@ -21,10 +21,10 @@
   --dancer-4: #3f51b5;
   --accent: var(--dancer-1);
 
-  /* Bricolage Grotesque (Google Fonts, OFL) for display and count numerals;
-     Switzer (Fontshare) for everything else. DESIGN.md §5. */
-  --font-display: "Bricolage Grotesque", "Switzer", system-ui, sans-serif;
-  --font-ui: "Switzer", system-ui, sans-serif;
+  /* Bricolage Grotesque (OFL) for display and count numerals; Switzer (ITF
+     FFL) for everything else. Both self-hosted, app/fonts.ts. DESIGN.md §5. */
+  --font-display: var(--font-bricolage), var(--font-switzer), system-ui, sans-serif;
+  --font-ui: var(--font-switzer), system-ui, sans-serif;
 
   /* Spacing and gutter, DESIGN.md §6 (tightened for A2). */
   --gut: clamp(16px, 4vw, 56px);

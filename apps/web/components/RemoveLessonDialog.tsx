@@ -41,6 +41,9 @@ export default function RemoveLessonDialog({
   const [state, setState] = useState<State>({ kind: "form" });
   const [relationship, setRelationship] = useState<Relationship | null>(null);
   const [reason, setReason] = useState("");
+  // A formal copyright notice (lib/copy.ts removal.notice), only under i_own_the_rights.
+  const [sendNotice, setSendNotice] = useState(false);
+  const [notice, setNotice] = useState({ work: "", name: "", email: "", address: "", good_faith: false, accurate_and_authorised: false });
   const id = useId();
 
   useEffect(() => {
@@ -61,12 +64,17 @@ export default function RemoveLessonDialog({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!relationship) return setState({ kind: "form", error: copy.pickOne });
+    const withNotice = sendNotice && relationship === "i_own_the_rights";
+    if (withNotice && !(notice.work.trim() && notice.name.trim() && notice.email.trim()
+      && notice.good_faith && notice.accurate_and_authorised)) {
+      return setState({ kind: "form", error: copy.notice.incomplete });
+    }
     setState({ kind: "sending" });
     try {
       const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/removal`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ relationship, reason: reason.trim() }),
+        body: JSON.stringify({ relationship, reason: reason.trim(), ...(withNotice && { notice }) }),
       });
       if (!res.ok) {
         // 429 carries a sentence in the service's voice; anything else gets ours.
@@ -121,6 +129,39 @@ export default function RemoveLessonDialog({
             ))}
           </fieldset>
           {report && <p role="note">{copy.reportNote}</p>}
+          {relationship === "i_own_the_rights" && (
+            <fieldset className={s.fieldset} disabled={sending}>
+              <label className={s.radio}>
+                <input type="checkbox" checked={sendNotice} onChange={(e) => setSendNotice(e.target.checked)} />
+                {copy.notice.toggle}
+              </label>
+              {sendNotice && (
+                <>
+                  <p role="note">{copy.notice.intro}</p>
+                  {(["work", "name", "email", "address"] as const).map((k) => (
+                    <label key={k} className={s.legend}>
+                      {copy.notice[k]}
+                      <input
+                        className={s.textarea}
+                        type={k === "email" ? "email" : "text"}
+                        autoComplete={k === "name" ? "name" : k === "email" ? "email" : k === "address" ? "street-address" : "off"}
+                        required={k !== "address"}
+                        maxLength={k === "work" ? 1000 : k === "address" ? 500 : k === "email" ? 320 : 200}
+                        value={notice[k]}
+                        onChange={(e) => setNotice({ ...notice, [k]: e.target.value })}
+                      />
+                    </label>
+                  ))}
+                  {([["good_faith", copy.notice.goodFaith], ["accurate_and_authorised", copy.notice.sworn]] as const).map(([k, text]) => (
+                    <label key={k} className={s.radio}>
+                      <input type="checkbox" required checked={notice[k]} onChange={(e) => setNotice({ ...notice, [k]: e.target.checked })} />
+                      {text}
+                    </label>
+                  ))}
+                </>
+              )}
+            </fieldset>
+          )}
 
           <label className={s.legend} htmlFor={`${id}-r`}>{copy.reasonLabel}</label>
           <textarea
@@ -134,7 +175,7 @@ export default function RemoveLessonDialog({
           />
 
           {state.kind === "form" && state.error && (
-            state.error === copy.pickOne ? (
+            state.error === copy.pickOne || state.error === copy.notice.incomplete ? (
               <p className="form-error" role="alert">{state.error}</p>
             ) : (
               <StateNote pose={state.limit ? "breathe" : "look"} message={state.error} />

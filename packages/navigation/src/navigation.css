@@ -1,7 +1,8 @@
 /*
  * Navigation surface styling. Tokens and type scale are DESIGN.md §3 and §5
- * verbatim. Load the two faces alongside this file (Bricolage Grotesque from
- * Google Fonts, Switzer from Fontshare; apps/web/app/layout.tsx has both):
+ * verbatim. The two faces come from --font-ui and --font-display: apps/web
+ * self-hosts Bricolage Grotesque and Switzer (app/fonts.ts, app/globals.css).
+ * A standalone demo can load them from their CDNs:
  *   https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&display=swap
  *   https://api.fontshare.com/v2/css?f[]=switzer@400,500,600,700&display=swap
  *
