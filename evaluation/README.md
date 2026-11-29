@@ -55,6 +55,26 @@ Set `rights:` honestly on every entry:
 - `permission-granted` — the dancer said yes. Record who and when in `notes:`.
 - `needs-permission` — earmarked for public use, not cleared yet.
 
+### Retention (legal tracker 35)
+
+The Volume holds other people's videos outside the lessons' 180-day sweep, so it
+has its own rule:
+
+1. **A video is kept only while its entry is in `clips.yaml`.** Dropping a clip
+   from the set means deleting its entry in the same commit, then running
+   `python evaluation/fetch.py --prune` (lists what would go) and
+   `python evaluation/fetch.py --prune --yes` (deletes it). The local cache
+   `~/.stepwise-clips/` follows the same rule by hand.
+2. **`untested` clips are reviewed every six months** (next: 2027-05): each one
+   either still earns its place (its `why:` is still a question the pipeline
+   needs answered) or its entry goes and the prune removes the video.
+3. **An `untested` clip is never used publicly** (above).
+
+Not automated: rule 2 is a calendar entry for the owner, because every clip in
+the set is `untested` today and an automatic "delete after N days" would delete
+the whole evaluation set. Removal requests reach these clips too: if a dancer
+asks, delete the entry and prune.
+
 The `demo-public` entry is the one that must reach `permission-granted`. The
 easiest source is the community this is launching into — the dance school, the
 DJ's teams. Ask one person, get a yes in writing, and you have a demo clip that

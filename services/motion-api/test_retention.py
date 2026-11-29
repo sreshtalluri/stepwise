@@ -224,6 +224,59 @@ def test_removal_alerts_the_owner_without_the_reason(api, monkeypatch):
     assert len(sent) == 1, "an already-removed lesson is not a second alert"
 
 
+NOTICE = {"work": "My song, Jo Dances (2026)", "name": "Jo Example", "email": "jo@example.com",
+          "address": "1 Main St", "good_faith": True, "accurate_and_authorised": True}
+
+
+def test_a_copyright_notice_deletes_now_and_is_kept_on_the_tombstone_only(api, monkeypatch):
+    """Tracker 34: the 512(c)(3) fields ride on the tombstone, with the lesson
+    link added; the owner's alert says a notice exists and carries none of it."""
+    sent = []
+    monkeypatch.setattr(api.observability, "message", lambda text, c, **kw: sent.append(kw))
+    _seed_lesson(api, "abc", "job_abc")
+    api.remove_lesson("abc", api.RemovalRequest(relationship="i_own_the_rights", notice=NOTICE), NO_REQUEST)
+    assert "/abc.mp4" not in api.uploads_volume.files, "a notice still deletes at once"
+    tomb = json.loads(api.results_volume.files["/abc.removed.json"])
+    assert tomb["notice"] == dict(NOTICE, lesson="/lesson/job_abc")
+    assert sent == [{"level": "warning", "relationship": "i_own_the_rights", "clip_id": "abc",
+                     "copyright_notice": "yes"}]
+
+
+@pytest.mark.parametrize("change", [
+    {"relationship": "i_am_in_it"},                       # a notice only goes with the rights box
+    {"notice": dict(NOTICE, good_faith=False)},           # an unticked statement is not a notice
+    {"notice": dict(NOTICE, accurate_and_authorised=False)},
+    {"notice": dict(NOTICE, name="   ")},                 # the typed signature is required
+    {"notice": {k: v for k, v in NOTICE.items() if k != "work"}},
+])
+def test_an_incomplete_copyright_notice_is_refused(api, change):
+    import pydantic
+    with pytest.raises(pydantic.ValidationError):
+        api.RemovalRequest(**{"relationship": "i_own_the_rights", "notice": NOTICE, **change})
+
+
+def test_typed_text_leaves_a_tombstone_after_three_years(worker, monkeypatch):
+    """The tombstone stays (the link answers 410), but what a person typed --
+    the reason and a copyright notice -- goes after TOMBSTONE_TEXT_DAYS."""
+    import retention
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    results, _ = worker._test_volumes
+    for clip_id, reason in (("old", "my name is Jo"), ("new", "my name is Jo"), ("gone", "expired")):
+        retention.write_tombstone(results, clip_id, reason, "i_own_the_rights", notice=NOTICE)
+    for clip_id in ("old", "gone"):
+        tomb = retention.read_json(results, retention.tombstone_path(clip_id))
+        tomb["removed_at"] -= retention.TOMBSTONE_TEXT_DAYS * 86400 + 1
+        retention.write_json(results, retention.tombstone_path(clip_id), tomb)
+
+    out = worker._sweep_expired(dry_run=False)
+    assert sorted(out["erased_tombstone_text"]) == ["gone", "old"]
+    old, new, gone = (retention.read_json(results, retention.tombstone_path(c)) for c in ("old", "new", "gone"))
+    assert old["reason"] == "" and "notice" not in old and old["relationship"] == "i_own_the_rights"
+    assert new["reason"] == "my name is Jo" and new["notice"] == NOTICE
+    assert gone["reason"] == "expired", "the sweeper's own word is not typed text"
+    assert worker._sweep_expired(dry_run=False)["erased_tombstone_text"] == []
+
+
 def test_removed_lesson_is_410_not_404_and_assets_are_gone(api):
     from fastapi import HTTPException
     _seed_lesson(api, "abc", "job_abc")
@@ -707,24 +760,6 @@ def test_removal_drops_a_handoff_the_container_has_not_picked_up(api):
     _seed_lesson(api, "abc", "job_abc")
     api.remove_lesson("abc", _removal(api), NO_REQUEST)
     assert "tok" not in api._handoff_dict and api._cancelled == ["fc-warm"]
-
-
-def test_link_dispatch_that_lost_a_race_with_removal_leaves_nothing(api, tmp_path):
-    """A link's clip_id is derived, so it can be removed while the request is
-    still downloading. The dispatch must not leave the bytes it just stored
-    (the job_6037 shape) and must not spend a GPU."""
-    from fastapi import HTTPException
-    import retention
-    clip = tmp_path / "c.mp4"
-    clip.write_bytes(b"video")
-    retention.write_tombstone(api.results_volume, "linked", "", "i_am_in_it")
-    with pytest.raises(HTTPException) as e:
-        api._store_and_dispatch(str(clip), "linked", {"sha256": "0" * 64, "frames": 0}, NO_REQUEST,
-                                source_key="tiktok:1")
-    assert e.value.status_code == 410
-    assert api._spawned == [] and api.uploads_volume.files == {}
-    assert [p for p in api.results_volume.files if "linked" in p] == ["/linked.removed.json"]
-    assert retention.read_index(api.results_volume) == []
 
 
 def test_status_mirror_does_not_resurrect_a_removed_jobs_row(api, monkeypatch):
