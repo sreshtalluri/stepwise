@@ -171,12 +171,14 @@ export const upload = {
       "That clip is longer than 60 seconds. Trim it to the part you want to learn and try again.",
     wrongType: "That file is not a video. Pick an mp4, mov, or webm.",
     uploadFailed: "The upload did not go through. Check your connection and try again.",
-    // A 413. The service's own detail is a bare "Clip is too large.", and a
-    // file can also be stopped by the host in front of it before the service
-    // sees it, so this names no byte count (MAX_UPLOAD_BYTES is 200 MB, but
-    // the edge may stop a file sooner).
-    tooLarge: "That file is too large to upload. Export it at a smaller size and try again.",
+    // Over lib/submit.ts MAX_FILE_BYTES (the edge's 100 MB), or a 413: the
+    // service's own detail is a bare "Clip is too large.".
+    tooLarge: "That file is over 100 MB. Export it at a smaller size and try again.",
   },
+
+  /** While the file goes up (app/upload/page.tsx). */
+  sending: (pct: number) => `Uploading… ${pct}%`,
+  cancel: "Cancel",
 
   // The one action beside each failure (components/StateScreen.tsx StateNote).
   actions: {
