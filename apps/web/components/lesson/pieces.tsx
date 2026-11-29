@@ -61,7 +61,7 @@ import { SYNC_MAX_MS, SYNC_MIN_MS } from "../../lib/metronome";
 import { useCount, useFrameGrabs } from "./hooks";
 import { CountNumeral } from "./CountNumeral";
 import type { Lesson, PanelId } from "../LessonViewer";
-import { StructureEditor } from "../../../../packages/navigation/src/LessonNavigator";
+import { StructureEditor, TempoButtons } from "../../../../packages/navigation/src/LessonNavigator";
 import "../../../../packages/navigation/src/navigation.css";
 
 export const accentOf = (l: Lesson) => accentForPerson(l.doc, l.selected);
@@ -919,7 +919,7 @@ export function CountOneTools({ l }: { l: Lesson }) {
           onClick={() => l.tryOne(a.count_one_s)}
           aria-label={copy.countOne.altLabel(a.by)}
         >
-          {a.by > 0 ? `+${a.by}` : `−${-a.by}`}
+          {copy.countOne.altChip(a.by)}
         </button>
       ))}
     </div>
@@ -949,6 +949,36 @@ export function CountOneTools({ l }: { l: Lesson }) {
       </div>
       {!unsure && altRow}
       <span className="ls-hint">{copy.countOne.tapHint}</span>
+    </div>
+  );
+}
+
+/**
+ * The tempo, in plain sight: where the counts came from, then Tap the counts, Half,
+ * Twice, and back to the counts the lesson opened on once anything was changed.
+ */
+export function CountsTools({ l, note }: { l: Lesson; note: string | null }) {
+  return (
+    <div className="ls-group" role="group" aria-labelledby="ls-counts-h">
+      <span className="ls-group-label" id="ls-counts-h">
+        {copy.countsGroup.heading}
+      </span>
+      {note && <span className="ls-hint">{note}</span>}
+      <div className="ls-group-row">
+        <TempoButtons
+          structure={l.structure}
+          onStructureChange={l.editStructure}
+          timeS={l.displayTime}
+          mediaTimeS={() => l.timeRef.current}
+          endS={l.endS}
+          className="ls-chip"
+        />
+        {l.authored && (
+          <button type="button" className="ls-chip" onClick={l.resetCounts}>
+            {copy.countsGroup.reset}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -1161,6 +1191,7 @@ export function MoreContent({ l, extra }: { l: Lesson; extra?: React.ReactNode }
         </button>
       </div>
       <CountOneTools l={l} />
+      <CountsTools l={l} note={counts ?? copy.countsGroup.mine(perMinute)} />
       {l.multi && (
         <div className="ls-group">
           <span className="ls-group-label">{copy.views.dancer}</span>
@@ -1199,7 +1230,6 @@ export function MoreContent({ l, extra }: { l: Lesson; extra?: React.ReactNode }
         {l.doc.grounding.status === "none" && <p>{copy.help.noFloor}</p>}
         {l.absent.length > 0 && <p>{l.absent.join(", ")}.</p>}
         {l.follow && l.crop.clipped && <p>{copy.help.clipped}</p>}
-        {counts && <p>{counts}</p>}
         <p className="ls-keys">{copy.help.keys}</p>
         <StructureEditor
           result={l.doc}

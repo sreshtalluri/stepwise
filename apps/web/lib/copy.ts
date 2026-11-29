@@ -321,7 +321,7 @@ export const lesson = {
 
   /**
    * Where the counts on screen came from, while they are still a guess. One of
-   * these shows above the count strip until the learner edits anything; after
+   * these shows under More, Counts, until the learner edits anything; after
    * that the grid is theirs and none of them applies.
    *
    * DESIGN.md §7h, pointed at the counts rather than at the 3D. A learner who
@@ -341,17 +341,17 @@ export const lesson = {
    */
   counts: {
     proposed: (perMinute: number) =>
-      `Counts proposed from the music, at ${perMinute} a minute. Count 1 is a guess — set it under Counts and parts.`,
+      `Counts proposed from the music, at ${perMinute} a minute. Count 1 is a guess: set it under Count 1.`,
     /** Which beat is 1 was checked by a person (count_one_source "owner"). */
     checked: (perMinute: number) =>
-      `Counts proposed from the music, at ${perMinute} a minute. Count 1 was checked by hand. You can still change it under Counts and parts.`,
+      `Counts proposed from the music, at ${perMinute} a minute. Count 1 was checked by hand. You can still change it under Count 1.`,
     /** The tempo is solid but which beat is 1 is not (count_one_confidence < ONE_SURE). */
     unsureOne: (perMinute: number) =>
       `Counts proposed from the music, at ${perMinute} a minute. We're not sure where 1 is — try the other options under Count 1.`,
     weak: (perMinute: number) =>
-      `Counts are a weak guess from the music, at ${perMinute} a minute, and the tempo may be double or half that. Set them under Counts and parts.`,
+      `Counts are a weak guess from the music, at ${perMinute} a minute, and the tempo may be double or half that. Try Half as many or Twice as many counts, or Tap the counts while it plays.`,
     placeholder: (perMinute: number) =>
-      `Counts are not set for this clip. The ${perMinute} a minute on screen is a placeholder, not the music — set count 1 and the tempo under Counts and parts.`,
+      `Counts are not set for this clip. The ${perMinute} a minute on screen is a placeholder, not the music. Tap the counts while it plays, then set count 1 under Count 1.`,
   },
 
   /**
@@ -489,6 +489,13 @@ export const lesson = {
    * Count 1 correction. The beat tracker finds beats, not where the dancer's eight
    * starts, so count 1 is often off by whole counts; fixing it is one tap.
    */
+  /** More, Counts: the tempo (TempoButtons) and undoing count edits. */
+  countsGroup: {
+    heading: "Counts",
+    reset: "Back to the proposed counts",
+    mine: (perMinute: number) => `${perMinute} a minute, set by you.`,
+  },
+
   countOne: {
     tap: "Tap on 1",
     tapHint: "While it plays, press Tap on 1 as you hear a 1.",
@@ -501,7 +508,9 @@ export const lesson = {
     guess: "is a guess",
     checked: "checked by hand",
     heading: "Count 1",
-    tryAnother: "Try another 1:",
+    /** The beat tracker's other candidates, as words so they never read like the −1/+1 nudges. */
+    tryAnother: "Other 1s the music suggests:",
+    altChip: (shift: number) => `${Math.abs(shift)} ${shift > 0 ? "later" : "earlier"}`,
     /** When the tracker cannot tell which beat is 1 (count_one_confidence < ONE_SURE). */
     unsure: "Not sure where 1 is — try the other options.",
     altLabel: (shift: number) => `Count 1 ${Math.abs(shift)} ${Math.abs(shift) === 1 ? "count" : "counts"} ${shift > 0 ? "later" : "earlier"}`,
