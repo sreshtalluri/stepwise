@@ -7,8 +7,9 @@ ambiguity so a UI (built later, not here) can let a human overrule it.
 `packages/navigation/src/core.ts`'s `gridFromTaps()` is the manual path this
 feeds a *starting point* for; manual tap-in always wins.
 
-Beats: Beat This! (`beat-this`, MIT code and weights), CPU. Count 1: a kick
-(low-band accent) rule over those beats, via librosa (ISC). See README.
+Beats: Beat This! (`beat-this`, MIT code and weights), CPU, final0. Count 1:
+the bar phase in final0's and small0's averaged downbeat probabilities; a kick
+(low-band accent, via librosa, ISC) only orders the alternates. See README.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ class TempoAlternate:
     re-hypothesized at a different subdivision — not a different countOneS.
     """
 
-    label: str  # "double-time" | "half-time"
+    label: str  # "double-time" | "half-time" | "4:3" | "3:4"
     seconds_per_count: float
     bpm: float
 
@@ -52,7 +53,8 @@ class CountOneAlternate:
     count earlier). `confidence` is the share of the music's low-band accent
     that falls on this beat-of-the-bar -- how hard the track leans on it, NOT a
     probability that the dancer counts from it (solo-02's truth has the weaker
-    accent). Ordered strongest first, so a UI's "try another 1" can walk them.
+    accent). Ordered best guess first (see _count_one), so a UI's "try another
+    1" can walk them.
     """
 
     count_one_s: float
@@ -113,39 +115,61 @@ def _extract_audio(source: Path) -> Path:
 
 @lru_cache(maxsize=1)
 def _beat_this():
-    """Beat This! (CPJKU, ISMIR 2024; MIT code and weights), `final0`, CPU,
-    no DBN. Loaded once per process (~1 s). The checkpoint is baked into the
-    Modal image at build time; anywhere else, torch.hub fetches it once into
-    ~/.cache/torch/hub/checkpoints."""
-    from beat_this.inference import Audio2Beats  # torch: imported only when used
+    """Beat This! (CPJKU, ISMIR 2024; MIT code and weights), CPU, no DBN:
+    `final0` for beats and downbeats, `small0` (8 MB) for a second downbeat
+    opinion on the same spectrogram. Loaded once per process (~1 s). Both
+    checkpoints are baked into the Modal image at build time; anywhere else,
+    torch.hub fetches them once into ~/.cache/torch/hub/checkpoints."""
+    from beat_this.inference import Audio2Beats, Spect2Frames  # torch: imported only when used
 
-    return Audio2Beats("final0", device="cpu", dbn=False)
-
-
-def _track_beats(y: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray]:
-    """(beat times, downbeat times) in seconds. Tests replace this with
-    recorded model output so they stay fast and offline."""
-    beats, downbeats = _beat_this()(y, sr)
-    return np.asarray(beats, float), np.asarray(downbeats, float)
+    return Audio2Beats("final0", device="cpu", dbn=False), Spect2Frames("small0", device="cpu")
 
 
-def _fit_grid(beats: np.ndarray, unit: float | None = None) -> tuple[float, float, np.ndarray]:
-    """(seconds_per_count, phase_s, idx): the least-squares constant grid
-    `phase_s + seconds_per_count * idx` through the model's beats.
+def _track_beats(y: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(beat times, downbeat times, downbeat probabilities). The last is
+    (2, frames) at 50 fps: final0's and small0's sigmoid downbeat logits.
+    Tests replace this with recorded model output so they stay fast and offline."""
+    import torch
 
-    `idx` is each beat's count number, stepped by the gap rounded to `unit`
-    (default: the median gap) so a beat the model skipped (or doubled) does
-    not shift every later count. propose_grid passes half the median when the
+    final0, small0 = _beat_this()
+    spect = final0.signal2spect(y, sr)
+    beat, down = final0.spect2frames(spect)
+    beats, downbeats = final0.frames2beats(beat, down)
+    probs = torch.sigmoid(torch.stack([down, small0(spect)[1]])).numpy()
+    return np.asarray(beats, float), np.asarray(downbeats, float), probs
+
+
+def _fit_grid(beats: np.ndarray, unit: float | None = None) -> tuple[float, float, np.ndarray, np.ndarray]:
+    """(seconds_per_count, phase_s, idx, keep): the least-squares constant grid
+    `phase_s + seconds_per_count * idx` through the model's beats `beats[keep]`.
+
+    `idx` is each kept beat's count number, stepped by the gap rounded to
+    `unit` (default: the median gap) so a beat the model skipped does not
+    shift every later count. propose_grid passes half the median when the
     model tracked half-time.
-    ponytail: one constant tempo (the contract's grid). A drifting track
-    (solo-07, 125 -> 129 BPM) ends up to ~90 ms off at its ends; pass per-beat
-    times through the contract if that ever shows.
+
+    A spurious extra beat between two real ones (job 614b: one 0.30 s from its
+    neighbour at 98 BPM) splits one gap into two counts and pushes every later
+    beat a count off the line, so the fit is a compromise and counts sit up to
+    ~75 ms off (p90). Beats more than a quarter count off the fitted grid are
+    dropped and the grid refit, up to three times, never dropping more than
+    half (then the track really is not one tempo and the last fit stays).
+    ponytail: one constant tempo (the contract's grid). A drifting or spliced
+    track (solo-07, 125 -> 130 BPM; tiktok-44s, two tempos) ends up to ~120 ms
+    off; pass per-beat times through the contract if that ever shows.
     """
-    gaps = np.diff(beats)
-    steps = np.maximum(1, np.round(gaps / (unit or np.median(gaps)))).astype(int)
-    idx = np.concatenate([[0], np.cumsum(steps)])
-    spc, phase = np.polyfit(idx, beats, 1)
-    return float(spc), float(phase), idx
+    keep = np.ones(len(beats), bool)
+    for attempt in range(4):
+        b = beats[keep]
+        gaps = np.diff(b)
+        steps = np.maximum(1, np.round(gaps / (unit or np.median(gaps)))).astype(int)
+        idx = np.concatenate([[0], np.cumsum(steps)])
+        spc, phase = np.polyfit(idx, b, 1)
+        off = np.abs(b - (phase + spc * idx)) > 0.25 * spc
+        if attempt == 3 or not off.any() or (~keep).sum() + off.sum() > len(beats) / 2:
+            return float(spc), float(phase), idx, keep
+        keep[np.flatnonzero(keep)[off]] = False
+    raise AssertionError("unreachable")
 
 
 def _beat_accents(y: np.ndarray, sr: int, beats: np.ndarray) -> np.ndarray:
@@ -159,59 +183,61 @@ def _beat_accents(y: np.ndarray, sr: int, beats: np.ndarray) -> np.ndarray:
     return np.array([low[(ft > b - 0.05) & (ft < b + 0.05)].max(initial=0.0) for b in beats])
 
 
-def _count_one(y: np.ndarray, sr: int, beats: np.ndarray, idx: np.ndarray, downbeats: np.ndarray,
-               spc: float, phase_s: float) -> tuple[float, float, float, list[CountOneAlternate]]:
-    """(count_one_s, margin, phase_confidence, alternates), on the grid `phase_s + spc * n`.
+def _bar_scores(probs: np.ndarray, times: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """(models, 4): per model, the mean over each beat-of-the-bar (idx mod 4)
+    of its peak downbeat probability within +-40 ms of the count."""
+    ft = np.arange(probs.shape[1]) / 50
+    at = np.array([[p[(ft > t - 0.04) & (ft < t + 0.04)].max(initial=0.0) for t in times] for p in probs])
+    return np.array([[a[idx % 4 == k].mean() for k in range(4)] for a in at])
 
-    1. Kick rule: the beat-of-the-bar (idx mod 4) with the strongest low-band
-       (<150 Hz) onsets at the model's beats is the bar downbeat. With Beat
-       This!'s beats it matched the owner's count 1 on all four labelled clips
-       (solo-01, solo-02, group-synced-01, solo-07); Beat This!'s own
-       downbeats missed solo-07 by half a bar (docs/research/downbeat-models.md).
-    2. When no beat of the bar is >=10% ahead of the runner-up (`margin` <
-       1.1) the kick rule is a coin toss, so the model's majority downbeat
-       phase decides instead.
-    3. Count 1 is the first bar downbeat at or after the first beat the
+
+def _count_one(y: np.ndarray, sr: int, beats: np.ndarray, idx: np.ndarray, probs: np.ndarray,
+               spc: float, phase_s: float) -> tuple[float, float, list[CountOneAlternate]]:
+    """(count_one_s, phase_confidence, alternates), on the grid `phase_s + spc * n`.
+
+    1. Bar phase: the beat-of-the-bar (idx mod 4) where final0's and small0's
+       downbeat probabilities, averaged, are highest. On the owner's labels
+       this beat the old kick rule (<150 Hz onsets), which overruled the model:
+       wrong three times and right once (evaluation/labels/count_one.json).
+    2. Count 1 is the first bar downbeat at or after the first beat the
        model heard (skips a silent intro, keeps a pickup out).
 
-    `alternates` are the other three beats of that bar. When the kick rule
-    and the model disagree, the pick that lost goes first (the second guess
-    is usually the other one); the rest follow by accent share.
+    `alternates` are the other three beats of that bar: the other model's
+    pick first when the two disagree (solo-07: final0 is half a bar off,
+    small0 is right), then by low-band (kick) accent share.
 
     `phase_confidence` (0..1) is how sure we are WHICH beat is 1 -- separate
-    from the grid confidence, which only says the beats are evenly spaced. Two
-    independent votes: the kick rule's strength (0 at a tie, 1 when the best
-    beat of the bar is >=30% ahead of the runner-up) and the share of the
-    model's downbeats on the pick. Both back the pick: 0.5 + 0.5 * the weaker
-    vote. Otherwise one source stands alone or they contradict each other:
-    at most 0.4, scaled by how lopsided they are. So < 0.5 means "count 1 is
-    a guess". On the 10 owner-labelled clips all three misses (one beat off,
-    ~150 BPM, kick and model disagreed) scored <= 0.16; see
-    evaluation/labels/count_one.json and tests/test_count_one_labels.py.
+    from the grid confidence, which only says the beats are evenly spaced:
+    the averaged probability on the pick minus the runner-up's. < 0.5 means
+    "count 1 is a guess" (the models disagree, or neither hears bars).
     """
     if len(beats) < 8:
-        return float(beats[0]) if len(beats) else phase_s, 0.0, 0.0, []
+        return float(beats[0]) if len(beats) else phase_s, 0.0, []
+    soft = _bar_scores(probs, beats, idx)
+    mean = soft.mean(0)
+    k = int(np.argmax(mean))
+    phase_confidence = float(mean[k] - np.sort(mean)[-2])
+    other = next((int(p) for p in soft.argmax(1) if p != k), None)
     accent = _beat_accents(y, sr, beats)
-    scores = np.array([accent[idx % 4 == k].mean() for k in range(4)])
-    kick = int(np.argmax(scores))
-    runner_up = np.sort(scores)[-2]
-    margin = float(scores[kick] / runner_up) if runner_up > 0 else 1.0
-    near = [int(idx[np.argmin(np.abs(beats - d))]) % 4 for d in downbeats]
-    votes = np.bincount(np.asarray(near, int), minlength=4)
-    model = int(votes.argmax()) if near else kick
-    k = kick if margin >= 1.1 else model
-    strength = min(1.0, max(0.0, (margin - 1.0) / 0.3))
-    backing = votes / votes.sum() if near else np.zeros(4)
-    if near and k == kick == model:
-        phase_confidence = 0.5 + 0.5 * min(strength, float(backing[k]))
-    else:
-        phase_confidence = 0.4 * abs(strength - float(backing[model]))
-    other = model if k == kick else kick
-    # idx starts at 0 on the first beat heard, so count 1 is grid count k.
+    scores = np.array([accent[idx % 4 == i].mean() for i in range(4)])
     share = scores / scores.sum() if scores.sum() > 0 else np.full(4, 0.25)
+    # idx starts at 0 on the first beat heard, so count 1 is grid count k.
     rest = sorted((i for i in range(4) if i != k), key=lambda i: (i != other, -share[i]))
     alternates = [CountOneAlternate(float(phase_s + spc * i), i - k, round(float(share[i]), 3)) for i in rest]
-    return float(phase_s + spc * k), margin, round(phase_confidence, 3), alternates
+    return float(phase_s + spc * k), round(phase_confidence, 3), alternates
+
+
+def _onset_acf(y: np.ndarray, sr: int, lags_s: list[float]) -> np.ndarray:
+    """Onset-strength autocorrelation (1 at lag 0) at each lag, best of +-1 frame."""
+    hop = 256
+    env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop)
+    e = env - env.mean()
+    ac = np.correlate(e, e, "full")[len(e) - 1:]
+    if not ac[0] > 0:
+        return np.zeros(len(lags_s))
+    ac = ac / ac[0]
+    lag = [int(round(s * sr / hop)) for s in lags_s]
+    return np.array([ac[max(0, n - 1):n + 2].max(initial=0.0) for n in lag])
 
 
 def _count_total(count_one_s: float, seconds_per_count: float, clip_duration_s: float) -> int:
@@ -234,7 +260,7 @@ def propose_grid(source: str | Path, *, clip_duration_s: float | None = None) ->
 
     warnings: list[str] = []
     count_one_alternates: list[CountOneAlternate] = []
-    beat_times, downbeat_times = _track_beats(y, sr)
+    beat_times, downbeat_times, down_probs = _track_beats(y, sr)
 
     if len(beat_times) < 4:
         warnings.append(f"only {len(beat_times)} beats detected; grid is a low-confidence guess")
@@ -252,20 +278,20 @@ def propose_grid(source: str | Path, *, clip_duration_s: float | None = None) ->
             # 1.94 s apart = ~124 BPM). A genuinely slow song keeps 4-beat
             # bars and is left alone. Count in half gaps, then score count 1
             # on the full grid: the model's beats only sit on every other count.
-            seconds_per_count, phase_s, idx = _fit_grid(beat_times, median_gap / 2)
+            seconds_per_count, phase_s, idx, keep = _fit_grid(beat_times, median_gap / 2)
             count_idx = np.arange(int(idx[-1]) + 1)
             count_times = phase_s + seconds_per_count * count_idx
             warnings.append("the beat tracker heard half-time; counts were doubled")
         else:
-            seconds_per_count, phase_s, idx = _fit_grid(beat_times)
-            count_idx, count_times = idx, beat_times
-        count_one_s, downbeat_margin, count_one_confidence, count_one_alternates = _count_one(
-            y, sr, count_times, count_idx, downbeat_times, seconds_per_count, phase_s)
-        if downbeat_margin < 1.1:
-            warnings.append("no beat of the bar is clearly accented; count 1 is a weak guess")
+            seconds_per_count, phase_s, idx, keep = _fit_grid(beat_times)
+            count_idx, count_times = idx, beat_times[keep]
+        count_one_s, count_one_confidence, count_one_alternates = _count_one(
+            y, sr, count_times, count_idx, down_probs, seconds_per_count, phase_s)
+        if count_one_confidence < 0.5:
+            warnings.append("the beat models disagree on which beat starts the bar; count 1 is a weak guess")
         # Regularity: tight, evenly-spaced intervals -> high confidence.
         # Coefficient of variation of 0 -> confidence 1; >=0.5 -> confidence 0.
-        intervals = np.diff(beat_times) / np.diff(idx)
+        intervals = np.diff(beat_times[keep]) / np.diff(idx)
         cv = float(np.std(intervals) / np.mean(intervals)) if np.mean(intervals) > 0 else 1.0
         regularity = max(0.0, 1.0 - cv / 0.5)
         # Penalize very short beat counts (little evidence).
@@ -277,6 +303,13 @@ def propose_grid(source: str | Path, *, clip_duration_s: float | None = None) ->
         TempoAlternate("double-time", seconds_per_count / 2, bpm * 2),
         TempoAlternate("half-time", seconds_per_count * 2, bpm / 2),
     ]
+    # 4:3 is out of the x2 / /2 alternates' reach: job 614b's onsets repeat as
+    # strongly every 0.75 count (130 BPM) as every count (98). Offer it when
+    # the onset autocorrelation there is within 10% of the chosen tempo's.
+    ac = _onset_acf(y, sr, [seconds_per_count, seconds_per_count * 0.75, seconds_per_count * 4 / 3])
+    for label, ratio, r in (("4:3", 0.75, ac[1]), ("3:4", 4 / 3, ac[2])):
+        if ac[0] > 0 and r >= 0.9 * ac[0]:
+            alternates.append(TempoAlternate(label, seconds_per_count * ratio, bpm / ratio))
 
     if not (_PLAUSIBLE_BPM[0] <= bpm <= _PLAUSIBLE_BPM[1]):
         warnings.append(
