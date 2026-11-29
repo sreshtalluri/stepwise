@@ -60,8 +60,8 @@ export function flowSteps(status: JobStatus | null): Step[] {
 // ---------------------------------------------------------------- failure
 
 /**
- * The failed screen's line. A refusal (too_many_dancers) is the service's own
- * sentence, shown as-is. A retryable failure's message is the raw exception
+ * The failed screen's line. A non-retryable failure's message is the service's
+ * own sentence, shown as-is. A retryable failure's message is the raw exception
  * text (modal_app.py pipeline_error / export_error): that is for Sentry, never
  * the page, so it gets our line instead.
  */

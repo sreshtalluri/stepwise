@@ -5,8 +5,8 @@ import { fontVariables } from "./fonts";
 import "./globals.css";
 import "./front.css";
 
-// Every clause is true today (DESIGN.md §7h): clips up to 60 s, one to six
-// dancers, loops of any length under Counts and parts, 0.25x to 1.25x, mirror, and
+// Every clause is true today (DESIGN.md §7h): clips up to 60 s, up to six
+// dancers (more in frame are left out), loops of any length under Counts and parts, 0.25x to 1.25x, mirror, and
 // a 3D body drawn on the video. No "upload" (links work too) and no "the dancer".
 export const metadata: Metadata = {
   // Absolute URLs for the share image (app/opengraph-image.png). No custom
@@ -14,7 +14,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://stepwise.sreshta-talluri.workers.dev"),
   title: "stepwise: learn a dance, step by step",
   description:
-    "Add a dance video up to 60 seconds long, with one to six dancers. Loop any part, slow it down, mirror it, and see each dancer as a 3D body on the video.",
+    "Add a dance video up to 60 seconds long, with up to six dancers. Loop any part, slow it down, mirror it, and see each dancer as a 3D body on the video.",
   // Added to the home screen from the lesson page (no service worker, no offline).
   appleWebApp: { capable: true, title: "stepwise", statusBarStyle: "black-translucent" },
 };
