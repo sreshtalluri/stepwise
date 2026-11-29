@@ -421,6 +421,12 @@ SAM3D_MHR = f"{WEIGHTS_DIR}/facebook__sam-3d-body-dinov3/assets/mhr_model.pt"
     # at a time) is CPU-bound: identical runs measured 0.34-0.6 s/frame
     # (docs/research/pipeline-latency.md #5). ~$0.01 a job at 4 cores.
     cpu=4.0,
+    # Explicit, so a long clip cannot be squeezed by Modal's default request:
+    # 11.2 GB peak RSS measured on a 2-dancer 33 s clip, almost all of it the
+    # models and CUDA host state. Without pred_vertices, per_frame's kept
+    # arrays come to ~10 KB a person-frame (estimated): ~0.2 GB at 6 dancers
+    # x 180 s. 16 GiB holds that with headroom (docs/research/long-clips.md).
+    memory=16384,
     # To batch single-dancer frames (about half the GPU stage; OFF until the
     # owner has compared a lesson made both ways, see tools/process_clip.py
     # RECON_BATCH): secrets=OBS_SECRETS + [modal.Secret.from_dict({"RECON_BATCH": "8"})]
