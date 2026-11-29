@@ -10,7 +10,7 @@ import {
  * One audio clock for the lesson: the music and the click both play through the
  * page's AudioContext, so whatever the device adds after it (speaker buffering,
  * Bluetooth, Safari's own path) delays both equally and they cannot drift apart.
- * No per-device calibration. Before this, the music came out of the `<video>` and
+ * Music vs click needs no per-device calibration. Before this, the music came out of the `<video>` and
  * the click out of Web Audio, two paths whose offset depended on the device:
  * +170 ms on a MacBook, −102 ms on an iPhone (/dev/click-probe, 2026-10-22).
  *
@@ -29,8 +29,9 @@ import {
  * comes, so the click is booked across it and the picture is sent to the loop's start
  * one seek early (how long a seek takes is measured as they happen), to land with it.
  *
- * `offsetMs` is the learner's own nudge for sound that reaches them late: wireless
- * headphones and speakers add a delay that Safari does not report at all. It moves
+ * `offsetMs` is the learner's own nudge for sound that reaches them later than the
+ * browser says (ctxTimeAt): wireless headphones and speakers whose delay is not
+ * reported, set by ear or by the tap-along check (ClickTools). It moves
  * the picture and the mesh against the sound; the click needs none (same path).
  *
  * Anything that fails (no Web Audio, decode refused, context not unlocked yet) leaves
@@ -73,6 +74,12 @@ export const syncStats = {
   source: "",
   ctx: "",
   shiftMs: 0,
+  /** The output latency the browser left out of its timestamp, and so added here, ms. */
+  addedMs: 0,
+  /** The overlay mesh's lead over the last video frame (NaN: the frame itself), and how
+   * late frame callbacks run after the frame's display time, ms (hooks.ts). */
+  meshLeadMs: NaN,
+  frameLateMs: 0,
 };
 
 /**
@@ -157,20 +164,45 @@ function decode(ctx: AudioContext, urls: readonly string[]): Promise<Float32Arra
 
 /**
  * Context time of the sample reaching the speaker at `perfMs` (performance.now()
- * clock), where the browser says. Safari reports no output latency (0), so there
- * this is the context's own time: still one clock for music and click.
+ * clock), where the browser says. This is what keeps the picture and the mesh on a
+ * Bluetooth headset with nothing for the learner to set, wherever the browser knows
+ * the headset's delay (Chrome on Android and desktop, Firefox; Safari when it reports
+ * one). Music and click share the path, so they need none of this.
+ *
+ * Chromium and Firefox put the output latency into getOutputTimestamp (it trails
+ * currentTime by baseLatency + outputLatency: 32.6 ms against 5.3 + 24 in Playwright
+ * Chromium, 22 against 0 + 22 in Firefox, 2026-11-28). WebKit leaves it out: its
+ * timestamp trails by baseLatency alone (2.7 ms) while it reports a 15.6 ms
+ * outputLatency, so there it is added (`leavesOutLatency`). Where nothing is reported,
+ * the context's own time: still one clock for music and click, and the learner's
+ * Sound timing (tap-along check) covers the rest.
  */
 const offsets: number[] = [];
+let leavesOutLatency: boolean | null = null;
 function ctxTimeAt(ctx: AudioContext, perfMs: number): number {
   const ts = ctx.getOutputTimestamp?.();
   const reported = !!(ts && ts.contextTime && ts.performanceTime);
   syncStats.outputTimestamp = reported;
+  const out = ctx.outputLatency || 0;
+  const base = ctx.baseLatency || 0;
+  syncStats.outputLatencyMs = Math.round(out * 1000);
+  syncStats.baseLatencyMs = Math.round(base * 1000);
+  // Judged once per page, on the first reading with a latency to judge by.
+  if (reported && leavesOutLatency === null && out > 0.002) leavesOutLatency = ctx.currentTime - ts!.contextTime! < base + out / 2;
+  const added = reported ? (leavesOutLatency ? out : 0) : out;
+  syncStats.addedMs = Math.round(added * 1000);
   // Either reading only moves once per audio callback: `steadyOffset` reads it steady,
   // so a mesh drawn from it every frame does not judder.
   const sample = reported
-    ? ts!.contextTime! - ts!.performanceTime! / 1000
-    : ctx.currentTime - (ctx.outputLatency || 0) - performance.now() / 1000;
+    ? ts!.contextTime! - added - ts!.performanceTime! / 1000
+    : ctx.currentTime - added - performance.now() / 1000;
   return steadyOffset(offsets, sample) + perfMs / 1000;
+}
+
+/** performance.now() ms at which a sound booked at context time `when` reaches the
+ * learner, as far as the browser knows (their Sound timing not included). */
+export function heardPerfMs(ctx: AudioContext, when: number): number {
+  return (when - ctxTimeAt(ctx, 0)) * 1000;
 }
 
 const STRETCH_SRC = "/vendor/signalsmith-stretch-1.3.2.mjs";
@@ -461,8 +493,6 @@ export function useAudioClock(
         if (cancelled) return stretch.disconnect();
         stretch.connect(gain);
         clockRef.current = clock;
-        syncStats.outputLatencyMs = Math.round((ctx.outputLatency ?? NaN) * 1000);
-        syncStats.baseLatencyMs = Math.round((ctx.baseLatency ?? NaN) * 1000);
         video.addEventListener("play", onPlay);
         video.addEventListener("pause", onPause);
         video.addEventListener("ended", onEnded);
