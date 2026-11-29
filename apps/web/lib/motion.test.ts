@@ -17,6 +17,7 @@ import {
   steadyCropAt,
   regionVisibility,
   absentNotes,
+  drawFrom,
   defaultPersonIndex,
   scoreDancers,
   dancerColor,
@@ -598,4 +599,15 @@ test("bodyTrack centres on the torso: a reaching arm widens the fit, never steer
   }
   const size = (b: BodyTrack) => Math.max(...b.hi[40].map((h, a) => h - b.lo[40][a]));
   assert.ok(size(after) > size(before) + 0.1, "the arm is still inside the fit");
+});
+
+test("drawFrom: a first sample out of frame holds the next one; a dancer who walks in later does not", () => {
+  assert.equal(drawFrom(good, 0), good.sample_times_s[0]);
+  const blank = (doc: MotionResult, upTo: number): MotionResult => {
+    const d = structuredClone(doc);
+    for (const s of d.persons[0].samples.slice(0, upTo)) for (const j of s.joints) j.visibility = "absent";
+    return d;
+  };
+  assert.equal(drawFrom(blank(good, 1), 0), good.sample_times_s[1]); // every real lesson so far
+  assert.equal(drawFrom(blank(good, 60), 0), good.sample_times_s[0]); // enters at 4 s: absent until then
 });

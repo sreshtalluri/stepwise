@@ -180,6 +180,21 @@ export function regionVisibility(doc: MotionResult, personIndex: number, sampleI
   return out;
 }
 
+/**
+ * The earliest time to draw this dancer at. Every lesson so far marks every joint of
+ * its first sample (t = 0) out of frame, so the opening frame drew a scatter of stubs
+ * and "every part not in frame". A dancer first seen within LEAD_IN_S was there from
+ * the start: hold their first seen sample until then. Seen later is someone walking
+ * in (job_614ba5's third dancer, at 23 s), who stays absent until they do.
+ * ponytail: a fixed 0.2 s; fix the pipeline's first sample and this becomes a no-op.
+ */
+const LEAD_IN_S = 0.2;
+export function drawFrom(doc: MotionResult, personIndex: number): number {
+  const times = doc.sample_times_s;
+  const first = doc.persons[personIndex].samples.findIndex((s) => s.joints.some((j) => j.visibility !== "absent"));
+  return first > 0 && times[first] - times[0] <= LEAD_IN_S ? times[first] : times[0];
+}
+
 /** Plain-language notes for regions that are not drawn, e.g. "left foot not in frame". */
 export function absentNotes(vis: Map<string, Visibility>): string[] {
   return REGIONS.filter((r) => vis.get(r.id) === "absent").map((r) => `${r.label} not in frame`);

@@ -11,6 +11,7 @@ import {
   sampleIndexAt,
   regionVisibility,
   absentNotes,
+  drawFrom,
   dancerColor,
   bodyTrack,
   presetScreenAxes,
@@ -194,6 +195,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
   }, [doc, personIndex, selectedIndex, ramp, look]);
 
   const lastIndex = useRef(-1);
+  const from = useMemo(() => drawFrom(doc, personIndex), [doc, personIndex]);
 
   // Mirroring flips the winding order, so the correct facing side flips with it.
   useEffect(() => {
@@ -292,7 +294,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
   useFrame((_, delta) => {
     // Not drawn and never the selected one (so no focus box to write): skip the work.
     if (look === "hidden") return;
-    const t = timeRef.current ?? 0;
+    const t = Math.max(timeRef.current ?? 0, from);
     mixer.setTime(t);
 
     // Placement BEFORE anything reads a world position: the focus box below, and
