@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clicksAhead, loadClickVolume, saveClickVolume, DEFAULT_CLICK_VOLUME } from "./metronome";
+import { clicksAhead, loadClickVolume, saveClickVolume, DEFAULT_CLICK_VOLUME, CHECK_BEATS, CHECK_GAP_MS, SYNC_MAX_MS, soundTimingFrom, tapLagMs } from "./metronome";
 import { loopTimesS } from "../../../packages/navigation/src/core";
 
 // count 1 at 0.2 s, 0.5 s a count, 40 counts (dance ends at 20.2 s)
@@ -96,4 +96,27 @@ test("wrap: on the audio clock the clicks carry on from the loop's start, with n
   assert.ok(near(clicksAhead({ ...o, rate: 0.5, wrap: true })[0].in, 0.2));
   // A lookahead longer than the whole loop goes round it more than once.
   assert.deepEqual(at(clicksAhead({ ...o, lookahead: 1.5, wrap: true })), [1.2, 1.7, 1.2]);
+});
+
+test("tap-along check: the click round's lag minus the flash round's", () => {
+  const beats = Array.from({ length: CHECK_BEATS }, (_, i) => 1000 + i * CHECK_GAP_MS);
+  const tap = (lag: number, jitter = [0, 12, -9, 5, -14, 8, 3, -6]) => beats.map((b, i) => b + lag + jitter[i]);
+  assert.equal(tapLagMs(beats, tap(40)), 41.5);
+  // Wired: the sound is on time, the taps late the same both times.
+  assert.equal(soundTimingFrom({ beats, taps: tap(40) }, { beats, taps: tap(40) }), 0);
+  // Bluetooth, 250 ms unreported: past half a gap of an even split.
+  assert.equal(soundTimingFrom({ beats, taps: tap(-20) }, { beats, taps: tap(230) }), 250);
+  // A screen slower than the speaker.
+  assert.equal(soundTimingFrom({ beats, taps: tap(60) }, { beats, taps: tap(-30) }), -90);
+  // Capped to the slider.
+  assert.equal(soundTimingFrom({ beats, taps: tap(-150) }, { beats, taps: tap(420) }), SYNC_MAX_MS);
+});
+
+test("tap-along check: too few taps, or taps nowhere near a beat, ask again", () => {
+  const beats = [1000, 1750, 2500, 3250];
+  assert.equal(tapLagMs(beats, [1010, 1760, 2510]), null);
+  assert.equal(tapLagMs(beats, [100, 200, 300, 400, 9000]), null);
+  assert.equal(soundTimingFrom({ beats, taps: [1010, 1760, 2510, 3260] }, { beats, taps: [] }), null);
+  // A stray tap mid-gap: the median shrugs it off.
+  assert.equal(tapLagMs(beats, [1010, 1760, 2100, 2510, 3260]), 10);
 });
