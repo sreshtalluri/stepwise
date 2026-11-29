@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import * as copy from "../lib/copy";
+import { MAX_FILE_BYTES } from "../lib/submit";
 
 /**
  * The copy lint. docs/DESIGN.md §7h records that the banned overclaim was
@@ -342,6 +343,6 @@ test("the site's crash screen is not about lessons — global-error wraps every 
 
 test("a too-large file is not told to check its connection", () => {
   assert.doesNotMatch(copy.upload.errors.tooLarge, /connection/i);
-  // It names no byte count: the host in front of the service may stop a file below 200 MB.
-  assert.doesNotMatch(copy.upload.errors.tooLarge, /\d/);
+  // The limit it names is the one the page checks (Cloudflare's 100 MB body cap, under the service's 200 MB).
+  assert.match(copy.upload.errors.tooLarge, new RegExp(`\\b${MAX_FILE_BYTES / 1e6} MB`));
 });

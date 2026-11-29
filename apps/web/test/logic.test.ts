@@ -46,6 +46,8 @@ test("time remaining stays loose and says nothing when it cannot know", () => {
     timeRemaining({ state: "processing", progress: 0.5 }, 60000),
     "About a minute left.",
   );
+  // Opened at 50%, 60% a minute later: 4 minutes to go, not "nearly there".
+  assert.equal(timeRemaining({ state: "processing", progress: 0.6 }, 60000, 0.5), "About 4 minutes left.");
   assert.equal(
     timeRemaining({ state: "processing", progress: 0.98 }, 60000),
     "Nearly there.",

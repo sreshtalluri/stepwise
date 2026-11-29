@@ -241,6 +241,8 @@ export const processing = {
 
   // DESIGN.md §7c: honest about it being a queue, not a session.
   closeable: "You can close this. The link keeps working.",
+  /** Instead of `closeable` once the clip has waited in the queue a minute (BUSY_QUEUE_MS). */
+  busyQueue: "Lots of people are making lessons right now. You can close this tab; the link keeps working.",
   copyLink: "Copy the link",
   copied: "Link copied",
 
