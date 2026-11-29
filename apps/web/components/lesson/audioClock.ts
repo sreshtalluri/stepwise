@@ -275,7 +275,16 @@ export function useAudioClock(
       clockEvents?.dispatchEvent(new Event("change"));
     };
 
-    /** The music plays media `input` from 30 ms on, looping if a loop is set. */
+    /**
+   * The music plays media `input` from 30 ms on, looping if a loop is set.
+   * The stretcher's own latency is NOT added here: its worklet already adds
+   * outputLatency to the time it plays and inputLatency to the input it reads, so
+   * `output`/`input` land as booked at every rate. On the beep clip (2026-11-28) the
+   * half-peak onset of each music beep sits 0..+11 ms from the click at 1x..0.25x,
+   * Chromium and WebKit. What reads as the music running early at slow speeds
+   * (−30 ms at 0.5x, −150 ms at 0.25x) is the stretch's pre-echo: the 120 ms window,
+   * slowed down, smears a beat's start ±60 ms/rate, about −20 dB, ahead of it.
+   */
     const book = (input: number) => {
       const output = ctx.currentTime + AHEAD_S;
       const rate = speedRef.current;
