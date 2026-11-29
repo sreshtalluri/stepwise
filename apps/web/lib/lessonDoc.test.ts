@@ -58,3 +58,18 @@ test("the lesson page joins the processing screen's prefetch instead of fetching
   assert.equal(f.calls, 2);
   forgetLessonDoc("/api/jobs/handoff/result");
 });
+
+test("a packed document (a long clip) arrives as the MotionResult it encodes", async () => {
+  const doc = { sample_times_s: [0], joint_hierarchy: { joints: [{}] }, persons: [{ person_id: "p0", samples: [] }] };
+  const packed = {
+    encoding: "stepwise.motion-result.packed/1",
+    states: [{ provenance: { observed: true, interpolated: false, suppressed: null }, visibility: "observed" }],
+    doc,
+    samples: [{ rotations_f32: Buffer.from(new Float32Array([0, 0, 0, 1]).buffer).toString("base64"), state_u8: "AA==" }],
+  };
+  const load = await fetchLessonDoc("/x", scripted(() => new Response(JSON.stringify(packed))), [], noSleep);
+  assert.equal(load.kind, "ok");
+  const joint = load.kind === "ok" ? load.doc.persons[0].samples[0].joints[0] : null;
+  assert.deepEqual([...(joint?.rotation ?? [])], [0, 0, 0, 1]);
+  assert.equal(joint?.visibility, "observed");
+});

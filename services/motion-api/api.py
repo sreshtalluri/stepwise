@@ -880,7 +880,10 @@ def _with_early_counts(doc: dict, job_id: str) -> dict:
 # hence EXPORT_GIVE_UP_S.
 EXPORT_STAGE = "Building the 3D body file"
 # modal_app.EXPORT_TIMEOUT_S (600) + room for a CPU container to be scheduled.
-EXPORT_STALE_S = 600 + 120
+# A longer clip's export runs longer (modal_app.export_timeout_s): run_clip
+# records that call's timeout as `export_timeout`, and the waits scale with it.
+_EXPORT_SCHEDULE_S = 120
+EXPORT_STALE_S = 600 + _EXPORT_SCHEDULE_S
 EXPORT_GIVE_UP_S = 3 * EXPORT_STALE_S
 _EXPORT_RECHECK_S = 60.0
 # (job_id, retry_count) -> {"since": export spawn time, "call": its id or None,
@@ -904,7 +907,8 @@ def _fail_dead_export(doc: dict, job_id: str) -> dict:
     if doc["state"] != "processing" or doc["stage_message"] != EXPORT_STAGE:
         return doc
     now = time.time()
-    w = _EXPORT_WATCH.setdefault((job_id, doc["retry_count"]), {"since": now, "call": None, "next": now})
+    w = _EXPORT_WATCH.setdefault((job_id, doc["retry_count"]),
+                                 {"since": now, "call": None, "next": now, "stale": EXPORT_STALE_S})
     if now < w["next"]:
         return doc
     if w["call"] is None:
@@ -915,7 +919,8 @@ def _fail_dead_export(doc: dict, job_id: str) -> dict:
             rec = {}
         if rec.get("export") and rec.get("retry_count") == doc["retry_count"]:
             w["call"], w["since"] = rec["export"], rec.get("export_at") or w["since"]
-    due = w["since"] + EXPORT_STALE_S
+            w["stale"] = max(EXPORT_STALE_S, (rec.get("export_timeout") or 0) + _EXPORT_SCHEDULE_S)
+    due = w["since"] + w["stale"]
     if now < due:
         w["next"] = due if w["call"] else now + _EXPORT_RECHECK_S
         return doc
@@ -924,7 +929,7 @@ def _fail_dead_export(doc: dict, job_id: str) -> dict:
     # write and the spawn): time alone, which is already past export's timeout.
     # A call Modal still calls running past EXPORT_GIVE_UP_S is given up on too:
     # a crash-looping container is restarted, and reported running, for longer.
-    if w["call"] and now < w["since"] + EXPORT_GIVE_UP_S and not _export_call_dead(w["call"]):
+    if w["call"] and now < w["since"] + 3 * w["stale"] and not _export_call_dead(w["call"]):
         return doc
     # A removed lesson stays 410; it never turns into a retryable failure.
     _refuse_if_removed(_clip_id_for(job_id))
@@ -1143,7 +1148,7 @@ def _stored_result(job_id: str, clip_id: str) -> Optional[bytes]:
 
 
 def _validate_stored(stored: bytes, job_id: str, key: tuple[str, str, str]) -> bytes:
-    doc = json.loads(gzip.decompress(stored))
+    doc = motion_result.load_doc(stored)
     stamped = doc.get("job_id") != job_id
     if stamped:
         # Written by whichever job first reconstructed this clip; a deduplicated
@@ -1154,7 +1159,7 @@ def _validate_stored(stored: bytes, job_id: str, key: tuple[str, str, str]) -> b
     if not result.valid:
         raise HTTPException(500, f"Stored MotionResult failed contract validation: {result.errors}")
     if stamped:
-        return gzip.compress(json.dumps(doc, separators=(",", ":")).encode(), 6)
+        return motion_result.dump_doc(doc)
     _VALID_STORED.add(key)
     return stored
 
@@ -1729,7 +1734,7 @@ def _stored_doc(clip_id: str) -> dict:
         or _volume_read_bytes(results_volume, f"/{clip_id}.motion-result.json.gz")
     if stored is None:
         raise HTTPException(409, "This lesson has no stored MotionResult to correct.")
-    return json.loads(gzip.decompress(stored))
+    return motion_result.load_doc(stored)
 
 
 def _republish_counts(clip_id: str, doc: dict, proposed_counts: dict) -> None:
@@ -1746,7 +1751,7 @@ def _republish_counts(clip_id: str, doc: dict, proposed_counts: dict) -> None:
         check = validate_motion_result(doc)
     if not check.valid:
         raise HTTPException(500, f"Corrected MotionResult failed contract validation: {check.errors[:5]}")
-    gz = gzip.compress(json.dumps(doc, separators=(",", ":")).encode(), 6)
+    gz = motion_result.dump_doc(doc)
 
     _refuse_if_removed(clip_id)
     _volume_write_bytes(f"/{clip_id}.motion-result.json.gz", gz)

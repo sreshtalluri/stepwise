@@ -1,4 +1,6 @@
 import type { MotionResult } from "./motion";
+// Relative, same as lib/motion.ts reaches into motion-contract.
+import { unpackMotionResult } from "../../../packages/motion-contract/src/ts/packed";
 
 /**
  * Fetching a lesson's MotionResult: retried when the failure is transient, and
@@ -25,7 +27,10 @@ async function once(url: string, fetchImpl: Fetch): Promise<DocLoad> {
   try {
     const res = await fetchImpl(url, { cache: "no-store" });
     if (!res.ok) return { kind: "error", status: res.status };
-    const doc = (await res.json()) as MotionResult;
+    // A long clip's document comes packed (one float32 buffer per dancer, not
+    // ~1M joint objects in one JSON parse); a short one, and every older
+    // lesson, comes as the plain MotionResult and passes straight through.
+    const doc = unpackMotionResult(await res.json());
     // Shallow guard, same reasoning as isJobStatus in lib/jobStatus.ts.
     if (!Array.isArray(doc?.persons)) return { kind: "error", status: 0 };
     return { kind: "ok", doc };
