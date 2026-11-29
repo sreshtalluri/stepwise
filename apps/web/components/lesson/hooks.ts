@@ -18,7 +18,7 @@ import {
 import { dancerBox, stillCrop } from "../../lib/dancers";
 import { countAtTime, type CountGrid } from "../../../../packages/navigation/src/core";
 import { clicksAhead, type ClickMode } from "../../lib/metronome";
-import { audioContext, clockEvents, clockRef } from "./audioClock";
+import { audioContext, clockEvents, clockRef, syncStats } from "./audioClock";
 
 /**
  * The video is the clock. `requestVideoFrameCallback` hands back the exact
@@ -39,27 +39,32 @@ import { audioContext, clockEvents, clockRef } from "./audioClock";
 /**
  * `?meshLead=<ms>`: draw the mesh at the video time this many ms after the frame
  * renders, to line it up with the video on a device that shows the WebGL canvas
- * later than the `<video>`. Off by default (the exact rVFC `mediaTime`), because
- * the one place it was measured needs none: iOS 26.5 Simulator Safari, a frame code
+ * later than the `<video>`. It was off by default (the exact rVFC `mediaTime`): the
+ * one place it was measured needed none, iOS 26.5 Simulator Safari, a frame code
  * burned into the video and a time code drawn into the canvas, ~970 frames per run
  * (2026-10-21): no lead +4 ms (mesh behind), 33 ms lead -33 ms, 66 ms lead -62 ms.
  * The learner's iPhone still showed the mesh a tick behind, which the Simulator
  * (Mac GPU, no hardware video plane) cannot reproduce.
  *
- * iPhone and iPad default to IOS_MESH_LEAD_MS: on the owner's iPhone (2026-11-12, a
- * real two-dancer lesson) 40 looked better than none; 20 and 60 were not judged (the
- * music was off that day, see audioClock.ts audioShiftS). One device, by eye: the
- * knob stays for the next one.
+ * On the owner's iPhone (2026-11-12, a real two-dancer lesson) a 40 ms lead looked
+ * better than none. That 40 was not the phone's: it is what WebKit's frame timing
+ * comes to, so the lead is now derived from it on every device (2026-11-28, the beep
+ * clip in Playwright Chromium, WebKit and Firefox). The mesh drawn now reaches the
+ * screen one refresh later (`frameMs`, from rAF). Chromium and Firefox give each
+ * frame's display time one refresh AHEAD of its callback, so the newest frame is the
+ * one on screen with the mesh and the overlay keeps it exactly, as before. WebKit
+ * gives the frame's presentation time (expectedDisplayTime == presentationTime), 19-30
+ * ms BEHIND its callback: that frame has been up a while, so the mesh is carried on
+ * from it to its own refresh, ~45 ms at the callback on a 60 Hz screen.
+ * The `?meshLead` knob still overrides, for the next device that disagrees.
  */
-const IOS_MESH_LEAD_MS = 40;
-function meshLatencyMs(): number | null {
+function meshLeadKnob(): number | null {
   if (typeof window === "undefined") return null;
   const knob = new URLSearchParams(window.location.search).get("meshLead");
-  if (knob !== null && Number.isFinite(Number(knob))) return Number(knob);
-  // iPadOS reports itself as a Mac; it is the one "Mac" with a touch screen.
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-  return ios ? IOS_MESH_LEAD_MS : null;
+  return knob !== null && Number.isFinite(Number(knob)) ? Number(knob) : null;
 }
+/** A frame callback running this long after the frame's own display time: WebKit's. */
+const LATE_FRAME_MS = 5;
 
 /** The video time on screen at `displayAt` (ms, performance.now() clock), carried
  * forward from the last rVFC frame. Clamped to 0.1 s: a stalled video must not run
@@ -84,33 +89,36 @@ export function useVideoClock(
   // frame, carried forward at the playback rate. Only the 3D view reads it; counts,
   // loops and crops stay on `timeRef`. Paused, seeking or without rVFC: `timeRef`.
   const anchor = useRef<{ media: number; at: number; video: HTMLVideoElement } | null>(null);
-  const [meshTimeRef] = useState(() => {
-    const lead = meshLatencyMs();
+  // How late this device's frame callbacks run, and its refresh, both eased.
+  const [timing] = useState(() => ({ lateMs: 0, frameMs: 1000 / 60 }));
+  const [refs] = useState(() => {
+    const knob = meshLeadKnob();
+    /** The last frame carried forward to `lead` ms from now; null: the frame itself. */
+    const carried = (lead: number | null) => {
+      const a = anchor.current;
+      const now = performance.now();
+      if (lead === null || !a || a.video.paused || a.video.seeking || now - a.at > STALE_FRAME_MS) return timeRef.current;
+      return meshTimeAt(a, now + lead, a.video.playbackRate);
+    };
+    const t = timing;
+    const meshLead = () => {
+      const lead = knob ?? (t.lateMs > LATE_FRAME_MS ? t.frameMs : null);
+      syncStats.meshLeadMs = lead === null ? NaN : Math.round(lead);
+      return lead;
+    };
     return {
-      get current() {
-        const a = anchor.current;
-        if (lead === null || !a || a.video.paused || a.video.seeking || performance.now() - a.at > STALE_FRAME_MS) return timeRef.current;
-        return meshTimeAt(a, performance.now() + lead, a.video.playbackRate);
-      },
+      mesh: { get current() { return carried(meshLead()); } },
+      // The 3D views draw the body between video frames too: the last frame carried
+      // forward at the playback rate, so it moves on every screen refresh at any speed (a
+      // video frame at 0.25x lasts eight of them). On the PICTURE, not the music: beside
+      // the video the eye compares the body with the dancer, and on Safari the picture
+      // sits up to ~30 ms either side of the sound (measured on the owner's iPhone,
+      // 2026-11-12), so a body drawn from the music read as lagging the dance.
+      smooth: { get current() { return carried(knob ?? t.frameMs); } },
     };
   });
-  // The 3D views draw the body between video frames too: the last frame carried
-  // forward at the playback rate, so it moves on every screen refresh at any speed (a
-  // video frame at 0.25x lasts eight of them). On the PICTURE, not the music: beside
-  // the video the eye compares the body with the dancer, and on Safari the picture
-  // sits up to ~30 ms either side of the sound (measured on the owner's iPhone,
-  // 2026-11-12), so a body drawn from the music read as lagging the dance.
-  const [smoothTimeRef] = useState(() => {
-    const lead = meshLatencyMs() ?? 0;
-    return {
-      get current() {
-        const a = anchor.current;
-        const now = performance.now();
-        if (!a || a.video.paused || a.video.seeking || now - a.at > STALE_FRAME_MS) return timeRef.current;
-        return meshTimeAt(a, now + lead, a.video.playbackRate);
-      },
-    };
-  });
+  const meshTimeRef = refs.mesh;
+  const smoothTimeRef = refs.smooth;
 
   useEffect(() => {
     if (!video) return;
@@ -145,14 +153,21 @@ export function useVideoClock(
     const step = (now: number, meta: { mediaTime: number; expectedDisplayTime?: number }) => {
       if (cancelled) return;
       lastFrameAt = performance.now();
+      const t = timing;
+      t.lateMs += 0.1 * (Math.max(0, now - (meta.expectedDisplayTime ?? now)) - t.lateMs);
+      syncStats.frameLateMs = Math.round(t.lateMs);
       anchor.current = { media: meta.mediaTime, at: meta.expectedDisplayTime ?? now, video };
       publish(meta.mediaTime);
       rvfcHandle = (video as any).requestVideoFrameCallback(step);
     };
     if (hasRvfc) rvfcHandle = (video as any).requestVideoFrameCallback(step);
-    const tick = () => {
+    let lastTick = 0;
+    const tick = (at: number) => {
       if (cancelled) return;
       rafHandle = requestAnimationFrame(tick);
+      const dt = at - lastTick;
+      lastTick = at;
+      if (dt > 4 && dt < 50) timing.frameMs += 0.05 * (dt - timing.frameMs);
       if (!video.paused && performance.now() - lastFrameAt > 150) publish(video.currentTime);
     };
     rafHandle = requestAnimationFrame(tick);
@@ -174,7 +189,7 @@ export function useVideoClock(
       video.removeEventListener("seeked", onSeek);
       video.removeEventListener("loadedmetadata", onSeek);
     };
-  }, [video, loopRef, onWrapRef]);
+  }, [video, loopRef, onWrapRef, timing]);
 
   return { timeRef, meshTimeRef, smoothTimeRef, displayTime };
 }
