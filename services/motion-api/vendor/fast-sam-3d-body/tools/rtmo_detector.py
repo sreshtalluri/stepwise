@@ -206,6 +206,7 @@ class RTMODetector:
 
         BaseTrack._count = 0
         self.tracker = BYTETracker(**self._tracker_args)
+        self._primed = False
 
     def run_human_detection(
         self,
@@ -229,6 +230,14 @@ class RTMODetector:
             if len(boxes)
             else np.zeros((0, 6), dtype=np.float32)
         )
+        if not self._primed:
+            # ByteTrack reports a track only from its second update, so the
+            # clip's first frame came back empty and every lesson's first
+            # sample had every joint "absent" (a broken body at 0:00). Show it
+            # the first frame twice: once to start the tracks, once to report
+            # them, with the same ids.
+            self._primed = True
+            self.tracker.update(dets)
         tracked = self.tracker.update(dets)
         tracked_boxes = tracked[:, :4].astype(np.float32) if len(tracked) else tracked
         track_ids = tracked[:, 4].astype(np.int64) if len(tracked) else None
