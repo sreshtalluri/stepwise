@@ -733,11 +733,6 @@
 .fd-rail-row b {
   font-weight: 700;
 }
-.fd-rail-meta {
-  color: var(--ink-muted);
-  font-size: 14px;
-  margin-left: 6px;
-}
 .fd-rail-row .fd-btn {
   flex: none;
 }
@@ -966,9 +961,9 @@ body:has(> .ss) > footer {
     min-height: 52px;
   }
 }
-@media (max-height: 520px), (max-width: 899px) and (max-height: 900px) {
+@media (max-height: 520px) {
   .fd-proc .fd-sub {
-    display: none; /* the title and the steps say it */
+    display: none; /* a phone on its side: the title and the steps say it */
   }
 }
 /* A phone on its side: a slim rail, the clip left at full height, the panel right. */

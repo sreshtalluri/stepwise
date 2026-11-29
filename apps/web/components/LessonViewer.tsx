@@ -164,6 +164,12 @@ function useLesson(
     setStructure(next);
     setAuthored(true);
   }, []);
+  /** Back to the counts the lesson opened on: drops the learner's edits, here and saved. */
+  const resetCounts = useCallback(() => {
+    setStructure(opening.structure);
+    setAuthored(false);
+    save(lessonId, { structure: opening.structure, authored: false });
+  }, [opening, lessonId]);
   /** "music" = proposed and untouched, so still a guess; "weak" = a poor guess; "none" = placeholder. */
   const countsFrom: "hand" | "music" | "weak" | "none" = authored
     ? "hand"
@@ -545,7 +551,7 @@ function useLesson(
   return {
     doc, title, videoUrl, credit, glbUrls, lessonId, endS, aspect, wide,
     video, setVideo, timeRef, meshTimeRef, smoothTimeRef, displayTime, playing, setPlaying, play, pause, togglePlay, seek,
-    structure, editStructure, authored, countsFrom, oneUnsure, oneChecked, tapOne, nudgeOne, tryOne, alternates,
+    structure, editStructure, resetCounts, authored, countsFrom, oneUnsure, oneChecked, tapOne, nudgeOne, tryOne, alternates,
     eights, loop, setLoop, loopEight, here, hereCount, stepLoop, loopLen, setLoopLen, next, done, sameSpan,
     speed, speedPick, pickSpeed, cycleSpeed, nudgeSpeed, buildUp, setBuildUp, passes, setHoldSlow,
     clickOn, setClickOn, clickMode, setClickMode, clickVol, setClickVol, musicVol, setMusicVol, syncOffsetMs, setSyncOffset, showAnds, setShowAnds,

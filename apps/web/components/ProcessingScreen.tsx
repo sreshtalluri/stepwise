@@ -34,6 +34,8 @@ import { lessonSource } from "../lib/lessons";
 
 const SPEEDS = [1, 0.75, 0.5];
 const HEARTBEAT_MS = 1000;
+/** Queued this long on this page: say the queue is busy, and that the tab can close. */
+const BUSY_QUEUE_MS = 60_000;
 
 type Milestones = NonNullable<JobStatus["milestones"]>;
 
@@ -110,7 +112,16 @@ export default function ProcessingScreen({ jobId }: { jobId: string }) {
   return (
     <main className="fd fd-proc">
       <Rail feed={feed} />
-      <Room jobId={jobId} done={done} steps={steps} current={current} dancersIn={milestones.dancers != null} idle={status ? copy.waiting : copy.checking} />
+      <Room
+        jobId={jobId}
+        done={done}
+        steps={steps}
+        current={current}
+        dancersIn={milestones.dancers != null}
+        idle={status ? copy.waiting : copy.checking}
+        remaining={feed.kind === "ok" ? timeRemaining(feed.status, feed.elapsedMs, feed.fromProgress) : null}
+        busy={status?.state === "queued" && feed.kind === "ok" && feed.elapsedMs > BUSY_QUEUE_MS}
+      />
     </main>
   );
 }
@@ -119,7 +130,6 @@ export default function ProcessingScreen({ jobId }: { jobId: string }) {
 
 function Rail({ feed }: { feed: ReturnType<typeof useJobStatus> }) {
   const status = feed.kind === "ok" ? feed.status : null;
-  const remaining = feed.kind === "ok" ? timeRemaining(feed.status, feed.elapsedMs) : null;
   const progress = status?.state === "succeeded" ? 1 : (status?.progress ?? 0);
   // Until the first answer the page does not know the state, so it does not claim a queue.
   const message = status?.state === "succeeded" ? copy.steps.ready : status ? status.stage_message || copy.waiting : copy.checking;
@@ -139,7 +149,6 @@ function Rail({ feed }: { feed: ReturnType<typeof useJobStatus> }) {
       <div className="fd-rail-row">
         <p aria-live="polite">
           <b>{message}</b>
-          {remaining && status?.state !== "succeeded" ? <span className="fd-rail-meta"> {remaining}</span> : null}
         </p>
         <CopyLink />
       </div>
@@ -180,6 +189,8 @@ function Room({
   current,
   dancersIn,
   idle,
+  remaining,
+  busy,
 }: {
   jobId: string;
   done: boolean;
@@ -188,6 +199,10 @@ function Room({
   dancersIn: boolean;
   /** The line when no step is under way. */
   idle: string;
+  /** Loose time left (lib/jobStatus.ts timeRemaining), or null. */
+  remaining: string | null;
+  /** Queued past BUSY_QUEUE_MS. */
+  busy: boolean;
 }) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const [src, setSrc] = useState<string | null>(null);
@@ -273,7 +288,8 @@ function Room({
         <div className="fd-now">
           <Heartbeat done={done} />
           <div className="fd-now-meta">
-            <b>{done ? copy.heartbeatDone : current?.note || idle}</b>
+            {/* The time left, not the frame count the rail and the steps already show. */}
+            <b>{done ? copy.heartbeatDone : remaining || current?.note || idle}</b>
             {!done && <span>{copy.heartbeat}</span>}
           </div>
         </div>
@@ -305,7 +321,7 @@ function Room({
             </li>
           ))}
         </ol>
-        {!done && <p className="fd-note">{copy.closeable}</p>}
+        {!done && <p className="fd-note">{busy ? copy.busyQueue : copy.closeable}</p>}
       </div>
     </div>
   );

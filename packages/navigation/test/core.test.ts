@@ -7,6 +7,7 @@ import {
   advance,
   countAtTime,
   countLabel,
+  countsInClip,
   currentCount,
   deletePart,
   eightStartCount,
@@ -244,6 +245,22 @@ test("half and double keep every part boundary at the same moment in time", () =
   const back = retempo(doubled, "half", endS);
   assert.ok(Math.abs(back.grid.secondsPerCount - base.grid.secondsPerCount) < 1e-9);
   assert.deepEqual(back.parts.map((p) => p.startCount), base.parts.map((p) => p.startCount));
+});
+
+test("Twice then Half comes back to the same 1, and moving count 1 keeps the clip's count", () => {
+  // good-lesson: 120 a minute, first 1 at 0.40 s, 28 counts. Twice puts count 1 an
+  // eight before the clip (-1.6 s); Half used to keep that one, landing on 2.4 s.
+  const end = 13.93;
+  const s = normalizeStructure({ grid: { countOneS: 0.4, secondsPerCount: 0.5, countTotal: 1 }, parts: [] }, end);
+  const twice = retempo(s, "double", end);
+  assert.equal(countsInClip(twice.grid), 56); // 0.15 s, 0.40 s ... 13.90 s
+  const back = retempo(twice, "half", end);
+  assert.ok(Math.abs(back.grid.countOneS - 0.4) < 1e-9 && back.grid.secondsPerCount === 0.5 && back.grid.countTotal === 28, JSON.stringify(back.grid));
+  assert.equal(countsInClip(s.grid), 28);
+  // A 1 one beat later: count 1 of the dance is then 7 counts before the clip.
+  const later = nudgeCountOne(s, 1, end);
+  assert.ok(later.grid.countTotal > 28);
+  assert.equal(countsInClip(later.grid), 28);
 });
 
 test("tap-in needs two taps and averages the gaps", () => {

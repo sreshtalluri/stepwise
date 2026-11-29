@@ -99,6 +99,15 @@ export function currentCount(grid: CountGrid, t: number): number {
   return clamp(Math.floor(countAtTime(grid, t)), 1, grid.countTotal);
 }
 
+/**
+ * The counts that play in the clip: `countTotal` also numbers the counts of a pickup
+ * eight that come before the clip starts, so moving count 1 a beat changed the
+ * "28 counts" summary to 35 for the same music.
+ */
+export function countsInClip(grid: CountGrid): number {
+  return grid.countTotal - Math.max(0, Math.ceil((-CLIP_EDGE_S - grid.countOneS) / grid.secondsPerCount));
+}
+
 /** Nearest count boundary to `t`, clamped to [1, countTotal + 1] (the trailing edge). */
 export function nearestCountBoundary(grid: CountGrid, t: number): number {
   return clamp(Math.round(countAtTime(grid, t)), 1, grid.countTotal + 1);
@@ -310,9 +319,14 @@ export function tapOnOne(structure: LessonStructure, tapS: number, endS: number)
  * snaps boundaries that fall between counts onto the coarser grid.
  */
 export function retempo(structure: LessonStructure, factor: "half" | "double", endS: number): LessonStructure {
-  const { countOneS, secondsPerCount } = structure.grid;
+  const { secondsPerCount } = structure.grid;
+  // Halving keeps every other 1: keep the first 1 in the clip, not count 1 of the
+  // dance, which doubling may have put an eight before the clip (a pickup). Else
+  // Twice then Half moved the 1 at 0.4 s to 2.4 s.
+  const k = factor === "half" ? Math.max(0, Math.ceil((-CLIP_EDGE_S - structure.grid.countOneS) / (8 * secondsPerCount))) : 0;
+  const countOneS = structure.grid.countOneS + 8 * k * secondsPerCount;
   const spc = factor === "double" ? secondsPerCount / 2 : secondsPerCount * 2;
-  const mapCount = (n: number) => (factor === "double" ? 2 * n - 1 : Math.round((n + 1) / 2));
+  const mapCount = (n: number) => (factor === "double" ? 2 * n - 1 : Math.round((n - 8 * k + 1) / 2));
   return normalizeStructure(
     {
       grid: { countOneS, secondsPerCount: spc, countTotal: 1 },

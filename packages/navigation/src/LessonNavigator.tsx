@@ -22,6 +22,7 @@ import {
   clockLabel,
   countAtTime,
   countLabel,
+  countsInClip,
   currentCount,
   deletePart,
   eightStartCount,
@@ -366,21 +367,20 @@ const LoopIcon = () => (
 // -------------------------------------------------------------- structure editor
 
 /**
- * Counts and parts, set by hand (PRD §5). Kept behind a native disclosure because
- * it is authoring, not practice — the learner sets counts once and then loops for
- * forty minutes.
- *
- * OPEN-DECISIONS.md A4/A5 are still open on *how* this should feel (drag the grid
- * vs. tap it; long-press a count vs. an explicit control). Nothing gestural is
- * invented here: every edit is a labelled button acting on the playhead.
+ * The tempo: tap it in, or halve or double it. Its own piece so the lesson can put
+ * it in plain sight (apps/web "Counts" in More) instead of inside the editor.
  */
-export function StructureEditor(p: LessonNavigatorProps & { endS: number }) {
+export function TempoButtons(p: {
+  structure: LessonStructure;
+  onStructureChange: (s: LessonStructure) => void;
+  timeS: number;
+  mediaTimeS?: () => number;
+  endS: number;
+  className?: string;
+}) {
   const [taps, setTaps] = useState<number[]>([]);
-  const grid = p.structure.grid;
-  const count = currentCount(grid, p.timeS);
-  const here = partRangeAtCount(p.structure, count);
-  const perMinute = Math.round(60 / grid.secondsPerCount);
-
+  const perMinute = Math.round(60 / p.structure.grid.secondsPerCount);
+  const cls = p.className ?? "sw-btn";
   const tap = () => {
     // Media time, not wall time: the grid lives on the video's clock.
     const now = p.mediaTimeS?.() ?? p.timeS;
@@ -391,6 +391,36 @@ export function StructureEditor(p: LessonNavigatorProps & { endS: number }) {
     const applied = gridFromTaps(p.structure, next, p.endS);
     if (applied) p.onStructureChange(applied);
   };
+  return (
+    <>
+      <button type="button" className={cls} onClick={tap}>
+        {taps.length < 2 ? copy.counts.tap(taps.length) : copy.counts.tapping(perMinute)}
+      </button>
+      <button type="button" className={cls} onClick={() => p.onStructureChange(retempo(p.structure, "half", p.endS))}>
+        {copy.counts.half}
+      </button>
+      <button type="button" className={cls} onClick={() => p.onStructureChange(retempo(p.structure, "double", p.endS))}>
+        {copy.counts.double}
+      </button>
+    </>
+  );
+}
+
+/**
+ * Counts and parts, set by hand (PRD §5). Kept behind a native disclosure because
+ * it is authoring, not practice — the learner sets counts once and then loops for
+ * forty minutes.
+ *
+ * OPEN-DECISIONS.md A4/A5 are still open on *how* this should feel (drag the grid
+ * vs. tap it; long-press a count vs. an explicit control). Nothing gestural is
+ * invented here: every edit is a labelled button acting on the playhead. The tempo
+ * is `TempoButtons`, which the host places.
+ */
+export function StructureEditor(p: LessonNavigatorProps & { endS: number }) {
+  const grid = p.structure.grid;
+  const count = currentCount(grid, p.timeS);
+  const here = partRangeAtCount(p.structure, count);
+  const perMinute = Math.round(60 / grid.secondsPerCount);
 
   return (
     <details className="sw-editor">
@@ -398,22 +428,13 @@ export function StructureEditor(p: LessonNavigatorProps & { endS: number }) {
 
       <div className="sw-editor-body">
         <p className="sw-editor-note">
-          {copy.counts.summary(grid.countTotal, perMinute, `${(grid.countOneS < -0.02 ? timeOfCount(grid, 9) : grid.countOneS).toFixed(2)}s`)}{" "}
+          {copy.counts.summary(countsInClip(grid), perMinute, `${(grid.countOneS < -0.02 ? timeOfCount(grid, 9) : grid.countOneS).toFixed(2)}s`)}{" "}
           {p.countsFrom === "music" ? copy.counts.byMusic : copy.counts.byHand}
         </p>
 
         <div className="sw-editor-row">
           <button type="button" className="sw-btn" onClick={() => p.onStructureChange(setCountOne(p.structure, p.timeS, p.endS))}>
             {copy.counts.setOne}
-          </button>
-          <button type="button" className="sw-btn" onClick={tap}>
-            {taps.length < 2 ? copy.counts.tap(taps.length) : copy.counts.tapping(perMinute)}
-          </button>
-          <button type="button" className="sw-btn" onClick={() => p.onStructureChange(retempo(p.structure, "half", p.endS))}>
-            {copy.counts.half}
-          </button>
-          <button type="button" className="sw-btn" onClick={() => p.onStructureChange(retempo(p.structure, "double", p.endS))}>
-            {copy.counts.double}
           </button>
         </div>
 
@@ -545,6 +566,9 @@ export function LessonNavigator(p: LessonNavigatorProps) {
       </div>
 
       <StructureEditor {...p} endS={endS} />
+      <div className="sw-editor-row">
+        <TempoButtons {...p} endS={endS} />
+      </div>
     </div>
   );
 }

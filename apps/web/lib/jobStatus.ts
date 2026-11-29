@@ -40,10 +40,15 @@ export function isJobStatus(value: unknown): value is JobStatus {
  * so no surface states it as fact.
  *
  * Returns null when there is nothing honest to say yet.
+ *
+ * `fromProgress` is where the job was when this page started watching: a page
+ * reopened at 50% has watched only the last stretch, and dividing that time by the
+ * whole 50% read "Nearly there" with minutes to go.
  */
 export function timeRemaining(
   status: Pick<JobStatus, "state" | "progress">,
   elapsedMs: number,
+  fromProgress = 0,
 ): string | null {
   if (status.state === "queued") return processing.queued;
   if (status.state !== "processing") return null;
@@ -51,10 +56,10 @@ export function timeRemaining(
   const p = status.progress;
   // Below 5% the extrapolation is noise, and elapsed must be long enough to
   // mean anything.
-  if (p === null || p < 0.05 || elapsedMs < 4000) return null;
+  if (p === null || p - fromProgress < 0.05 || elapsedMs < 4000) return null;
   if (p >= 0.95) return processing.almostDone;
 
-  const remainingMs = (elapsedMs / p) * (1 - p);
+  const remainingMs = (elapsedMs / (p - fromProgress)) * (1 - p);
   const minutes = Math.round(remainingMs / 60000);
   if (minutes < 1) return processing.almostDone;
   return processing.remaining(minutes);
@@ -87,7 +92,7 @@ export function localClipUrl(jobId: string): string | null {
 
 export type JobFeed =
   | { kind: "loading" }
-  | { kind: "ok"; status: JobStatus; history: string[]; elapsedMs: number }
+  | { kind: "ok"; status: JobStatus; history: string[]; elapsedMs: number; fromProgress: number }
   | { kind: "unreachable" }
   /** 404 no such job, 410 removed: final, so the poll stops. */
   | { kind: "gone"; status: 404 | 410 };
@@ -100,7 +105,12 @@ export type JobFeed =
  * order. The contract carries only the *current* stage, and inventing past
  * ones would be a lie — so the checklist on screen is exactly what the service
  * actually reported while we were watching.
+ *
+ * In the queue it asks every QUEUED_POLL_MS instead (a queue moves slowly and every
+ * open tab polls the same service), and a hidden tab does not ask at all until it
+ * is shown again.
  */
+export const QUEUED_POLL_MS = 12_000;
 export function useJobStatus(jobId: string, intervalMs = 2000, epoch = 0): JobFeed {
   const [feed, setFeed] = useState<JobFeed>({ kind: "loading" });
 
@@ -110,6 +120,7 @@ export function useJobStatus(jobId: string, intervalMs = 2000, epoch = 0): JobFe
     setFeed({ kind: "loading" });
     const startedAt = Date.now();
     let history: string[] = [];
+    let fromProgress: number | null = null;
 
     const poll = async () => {
       try {
@@ -134,21 +145,35 @@ export function useJobStatus(jobId: string, intervalMs = 2000, epoch = 0): JobFe
           status: body,
           history,
           elapsedMs: Date.now() - startedAt,
+          fromProgress: (fromProgress ??= body.progress ?? null) ?? 0,
         });
         if (body.state === "queued" || body.state === "processing") {
-          timer = setTimeout(poll, intervalMs);
+          later(body.state === "queued" ? QUEUED_POLL_MS : intervalMs);
         }
       } catch {
         if (cancelled) return;
         setFeed((prev) => (prev.kind === "ok" ? prev : { kind: "unreachable" }));
-        timer = setTimeout(poll, intervalMs * 2);
+        later(intervalMs * 2);
       }
     };
+    /** The next poll, or none while the tab is hidden: `onShow` polls then. */
+    let parked = false;
+    const later = (ms: number) => {
+      if (document.hidden) parked = true;
+      else timer = setTimeout(poll, ms);
+    };
+    const onShow = () => {
+      if (document.hidden || !parked) return;
+      parked = false;
+      void poll();
+    };
+    document.addEventListener("visibilitychange", onShow);
 
     let timer: ReturnType<typeof setTimeout> = setTimeout(poll, 0);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onShow);
     };
   }, [jobId, intervalMs, epoch]);
 
