@@ -229,6 +229,8 @@ def record_finished(doc: dict, clip_id: str, persons_of, stage_at_of=None) -> No
                 stages = stage_seconds(stage_at, dispatched)
                 if stages:
                     props["stages"] = stages
+                if (stages.get("started") or 0) > QUEUE_WAIT_ALERT_S:
+                    _note_slow_queue(key[0], stages["started"])
                 # ponytail: two replicas seeing the same finish in the same
                 # instant can both insert; one duplicate in a completion rate is
                 # noise. An advisory lock is the fix if it ever is not.
@@ -309,6 +311,25 @@ def _note_capped(n: int) -> None:
         import observability
         observability.message("PostHog daily cap reached", "web", level="warning", events_today=str(n))
     except Exception:  # noqa: BLE001 -- a warning about dashboards must never break a request
+        pass
+
+
+# Seconds from dispatch to the worker starting (stages.started): time spent
+# waiting for a GPU. Past this, learners are queueing -- the GPU cap or a
+# Modal capacity problem -- and someone should know before they complain.
+QUEUE_WAIT_ALERT_S = 120
+
+
+def _note_slow_queue(job_id: str, waited: int) -> None:
+    """One Sentry warning per slow job (job_finished is recorded once per
+    attempt, so this fires once too). Same grouping text, so Sentry folds them
+    into one issue with a count."""
+    print(f"[analytics] {job_id} waited {waited}s for a GPU")
+    try:
+        import observability
+        observability.message("Job waited over 2 minutes for a GPU", "web", level="warning",
+                              job_id=job_id, queue_wait_s=str(waited))
+    except Exception:  # noqa: BLE001 -- an alert must never break a request
         pass
 
 
