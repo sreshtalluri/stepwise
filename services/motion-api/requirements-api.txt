@@ -59,4 +59,6 @@ psycopg[binary,pool]>=3.2
 # runtime -- no SENTRY_DSN means it is never initialised -- but listed so the
 # Modal image and a laptop get the same thing. 2.35 is the first release with
 # `enable_logs` / `before_send_log` as stable options rather than _experiments.
-sentry-sdk>=2.35
+# <3: 3.0 rejects `send_default_pii`, which observability.init passes, so a
+# rebuilt image would crash the API at import (CI hit it 2026-11-29).
+sentry-sdk>=2.35,<3
