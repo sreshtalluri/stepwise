@@ -27,7 +27,7 @@ export const marketing = {
     // a loop is as long as the learner sets it (Counts and parts), never
     // "8 counts at a time". No processing time: nothing here has a job to
     // measure (see test/copy.test.ts).
-    headlineLead: "Learn any dance,",
+    headlineLead: "Learn a dance,",
     headlineAccent: "step by step.",
     lede:
       "Loop the part that trips you up, as short or as long as you like. Slow it down, then build back up to full speed.",
@@ -625,6 +625,21 @@ export const removal = {
   reportNote:
     "For this option we take the lesson down for everyone straight away, but we do not delete it yet. We keep the video apart, where no page on the site can reach it, and report it to the authorities as the law requires.",
   reasonLabel: "Anything else to add (optional)",
+  // A formal copyright notice, offered under i_own_the_rights only. One field
+  // per 17 U.S.C. 512(c)(3)(A) element (api.CopyrightNotice); the lesson itself
+  // is the material, so its link is sent without being asked for. Kept on the
+  // tombstone for retention.TOMBSTONE_TEXT_DAYS (three years).
+  notice: {
+    toggle: "Send this as a formal copyright notice (DMCA)",
+    intro: "The lesson is still deleted straight away. This lesson's link is sent with the notice, and we keep what you enter here with the removal note for three years.",
+    work: "The work you own, for example a song's title and artist, or your own video",
+    name: "Your full name. Typing it here is your signature.",
+    email: "Your email address",
+    address: "Postal address and phone number (optional)",
+    goodFaith: "I believe in good faith that this use is not authorized by the copyright owner, its agent or the law.",
+    sworn: "The information in this notice is accurate and, under penalty of perjury, I am the copyright owner or authorized to act for the owner.",
+    incomplete: "Fill in the work, your name and your email, and tick both statements, or untick the notice.",
+  },
   submit: "Delete for everyone",
   submitReport: "Take down and report",
   submitting: "Deleting",
@@ -655,6 +670,20 @@ export const site = {
     action: "Reload the page",
   },
 };
+
+// privacy.contact: a free Gmail forwarding to the owner until the domain exists.
+const CONTACT = "stepwisedance.help@gmail.com";
+
+/**
+ * The designated copyright agent (17 U.S.C. 512(c)(2)), exactly as registered
+ * in the US Copyright Office's DMCA directory (legal tracker 10). Public by
+ * law, so it lives here rather than in a secret. Empty until the owner
+ * registers: while any field is empty, /privacy names CONTACT instead and
+ * shows no agent.
+ */
+export const dmcaAgent = { name: "", address: "", email: "", phone: "" };
+const agentListed = Object.values(dmcaAgent).every((v) => v.trim() !== "");
+const noticeTo = agentListed ? `our designated agent, ${dmcaAgent.email}` : CONTACT;
 
 /**
  * /privacy. Every sentence here is checked against code; the file and line
@@ -708,8 +737,8 @@ export const privacy = {
       items: [
         // ratelimit._ip_hash, 001_init.sql events has no ip column
         "To stop one person using up the day's processing, each new lesson and each removal is counted against a keyed hash of your IP address. The key is random, is used for one day and is then deleted, so one day's counts cannot be matched to the next, even by us. The address itself is not written to our database, and these counts are kept after a lesson is deleted.",
-        // wrangler.jsonc (Cloudflare Worker), modal_app.py, storage.py (R2), layout.tsx (Google Fonts, Fontshare)
-        "The site runs on Cloudflare, processing runs on Modal, files are stored on Modal and Cloudflare, and our database runs on Neon. Fonts load from Google Fonts and Fontshare. Like any web host, these services see your requests, including your IP address.",
+        // wrangler.jsonc (Cloudflare Worker), modal_app.py, storage.py (R2); fonts self-hosted, app/fonts.ts
+        "The site runs on Cloudflare, processing runs on Modal, files are stored on Modal and Cloudflare, and our database runs on Neon. The fonts are served by this site, not by a font service. Like any web host, these services see your requests, including your IP address.",
       ],
     },
     {
@@ -737,7 +766,8 @@ export const privacy = {
         // observability.py scrub(), lib/scrub.ts, instrumentation-client.ts
         "When something breaks, an error report goes to Sentry, our error tracker. Before it leaves, links, email addresses and @handles in it are replaced with placeholders. Addresses of pages on this site are kept, without anything after the question mark, so we can tell which lesson broke. Sentry also gets timings for about one in ten requests to our server, with the same placeholders, so we can see what is slow.",
         // api.remove_lesson -> observability.message("lesson removed", relationship, clip_id)
-        "When a lesson is removed we get an alert with the lesson's id and which option was picked. The words you typed are not in it.",
+        // + copyright_notice: "yes" when a notice came with it
+        "When a lesson is removed we get an alert with the lesson's id, which option was picked and whether a copyright notice came with it. The words you typed are not in it.",
       ],
     },
     {
@@ -748,7 +778,23 @@ export const privacy = {
         // api.remove_lesson (illegal_sexual_content) -> retention.quarantine_clip; docs/legal/abuse-report-runbook.md
         "The one exception is a lesson reported as sexual content involving a minor, or intimate images shared without consent: it is taken down straight away, but instead of being deleted at once it is kept apart from the site, where no page can reach it, and reported to the authorities as the law requires.",
         // retention.delete_clip tombstone {clip_id, removed_at, reason, relationship}
-        "After a deletion we keep a short note that the lesson was removed — when, the option picked and anything typed — so the link can say it was removed instead of pretending it never existed. The usage counts above keep the lesson's id (not the video, the 3D or anything from it) for as long as those counts are kept.",
+        // + notice; retention.erase_tombstone_text after TOMBSTONE_TEXT_DAYS (3 * 365), modal_app.sweep_expired
+        "After a deletion we keep a short note that the lesson was removed — when, the option picked and anything typed, including a copyright notice — so the link can say it was removed instead of pretending it never existed. What was typed is erased from the note three years after the removal. The usage counts above keep the lesson's id (not the video, the 3D or anything from it) for as long as those counts are kept.",
+      ],
+    },
+    {
+      // 17 U.S.C. 512(c)(3) and 512(g)(3). Not lawyer-reviewed (legal tracker 11).
+      heading: "Copyright notices (DMCA)",
+      items: [
+        // RemoveLessonDialog notice fields -> api.CopyrightNotice; still deleted at once
+        "If you own the copyright in something a lesson uses, open Report or remove this video on the lesson, pick I own the rights to this video, then Send this as a formal copyright notice. The lesson is deleted for everyone straight away.",
+        "A notice needs: the work that is yours, the lesson's link, your name, your email address and, if you like, a postal address and phone number, a statement that you believe in good faith the use is not authorized, and a statement, under penalty of perjury, that the notice is accurate and that you own the right or may act for its owner, signed (a typed full name is fine).",
+        agentListed
+          ? `Our designated agent for copyright notices is ${dmcaAgent.name}, ${dmcaAgent.address}, ${dmcaAgent.email}, ${dmcaAgent.phone}. You can send a notice there instead of using the form.`
+          : `You can also send a notice by email to ${CONTACT}.`,
+        `Counter-notice: if a lesson you added was removed by a copyright notice and you believe that was a mistake, send ${noticeTo} your name, postal address and phone number, the lesson's link, a statement under penalty of perjury that you believe in good faith it was removed by mistake or misidentification, your consent to the jurisdiction of the federal district court for your address (or, if you are outside the US, any district where stepwise may be found) and to accept service from the person who sent the notice, and your signature. We pass it on to the person who sent the notice.`,
+        // retention.delete_clip: nothing kept to restore from
+        "A removal deletes the lesson rather than hiding it, so there is nothing for us to put back. If the person who sent the notice has not told us they have gone to court 14 business days after we pass your counter-notice on, you may add the clip again.",
       ],
     },
     {
@@ -756,8 +802,8 @@ export const privacy = {
       items: [
         // components/RemoveLessonDialog.tsx -> POST /jobs/{job_id}/removal
         "Use Report or remove this video on the lesson, or paste the lesson's link below. It deletes the video and the 3D lesson for everyone, straight away. Anyone with the link can do it; you do not have to be the person who added the clip.",
-        // privacy.contact: a free Gmail forwarding to the owner until the domain exists
-        "You need the lesson's link. For anything else (a rights claim, a question, or if the button does not work) email stepwisedance.help@gmail.com. A person reads it and replies by hand.",
+        // privacy.contact (CONTACT)
+        `You need the lesson's link. For anything else (a rights claim about a lesson you have no link to, a question, or if the button does not work) email ${CONTACT}. A person reads it and replies by hand.`,
       ],
     },
   ],
@@ -766,7 +812,7 @@ export const privacy = {
   linkSubmit: "Continue",
   linkInvalid: "That is not a lesson link from this site. It looks like /lesson/ followed by an id.",
   footer: "Privacy",
-  contact: "stepwisedance.help@gmail.com",
+  contact: CONTACT,
   // Shown where a video is handed over (the paste box and the upload page), so
   // the promise is read at the moment it matters, not only in the footer.
   // Every clause is code: retention.TTL_DAYS == 180 since last open (the same

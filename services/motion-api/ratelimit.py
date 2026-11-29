@@ -15,6 +15,10 @@ public URL means anyone can loop a script at `POST /clips`. Two ceilings:
                                                               a spoofed header
                                                               cannot dodge
 
+And one that is not about our spend: downloads per platform,
+STEPWISE_LIMIT_FETCH_HOST_HOUR (default 30), so link lessons never hammer
+TikTok or YouTube (`charge_fetch`).
+
 **Only a real dispatch is charged.** `charge()` is called at the top of
 `api._store_and_dispatch`, i.e. after both dedupe layers have said "no existing
 lesson". A dedupe hit spends no GPU, so it spends no quota either -- re-opening
@@ -146,6 +150,22 @@ def charge_removal(ip: str, clip_id: str, relationship: str) -> None:
     _guarded(lambda: _charge_removal(ip, clip_id, relationship))
 
 
+def charge_fetch(host: str) -> None:
+    """Record one download from `host` (yt-dlp's extractor: "tiktok",
+    "youtube"), or raise Limited without recording it.
+
+    One cap per platform for everyone together, so link lessons never hammer
+    TikTok or YouTube however many people paste at once
+    (legal-public-learning.md §6(b)5): STEPWISE_LIMIT_FETCH_HOST_HOUR
+    (default 30, a rolling hour). Charged before the download, and kept even if
+    the download then fails: the request reached the platform either way. A
+    dedupe hit downloads nothing and is not charged. The metadata probe before
+    it is not counted. `events` row name 'fetch', `props` = the host only: no
+    IP hash, no clip.
+    """
+    _guarded(lambda: _charge_fetch(host), fail_closed=True)
+
+
 def _guarded(fn, fail_closed: bool = False) -> None:
     global _warned
     if not jobstore.postgres_enabled():
@@ -237,6 +257,24 @@ def _charge(ip: str, job_id: str, clip_id: str) -> None:
             return  # check(): nothing to record
         conn.execute("INSERT INTO events (name, clip_id, job_id, day_hash) "
                      "VALUES ('dispatch', %s, %s, %s)", (clip_id, job_id, ip_hash))
+
+
+def _charge_fetch(host: str) -> None:
+    from ingest import _HOST_NAMES
+    now = dt.datetime.now(dt.timezone.utc)
+    cap = _limit("STEPWISE_LIMIT_FETCH_HOST_HOUR", 30)
+    with jobstore.connection() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_KEY,))
+        n, oldest = conn.execute(
+            "SELECT count(*), min(occurred_at) FROM events WHERE name = 'fetch' "
+            "AND props->>'host' = %s AND occurred_at > now() - interval '1 hour'", (host,)).fetchone()
+        if n >= cap:
+            s = max(60, int(((oldest or now) + dt.timedelta(hours=1) - now).total_seconds()))
+            raise Limited("fetch_limit_reached",
+                          f"We fetch only so many {_HOST_NAMES.get(host, host)} videos an hour, and "
+                          f"that many have been fetched. Try again {_loosely(s)}, or add the video as a file.", s)
+        conn.execute("INSERT INTO events (name, props) VALUES ('fetch', %s::jsonb)",
+                     (json.dumps({"host": host}),))
 
 
 def _charge_removal(ip: str, clip_id: str, relationship: str) -> None:

@@ -126,16 +126,50 @@ def test_share_link_and_full_url_normalise_to_one_key():
     import ingest
     assert ingest.source_key(_info()) == f"tiktok:{TIKTOK_ID}"
     # Same id, different URL shape (yt-dlp resolved both) -> same key, and
-    # therefore the same derived clip_id.
-    import api  # noqa: F401 -- only for the helper below
+    # therefore the same lesson (the index's source_key).
     assert ingest.source_key(_info(vid=TIKTOK_ID)) == ingest.source_key(_info(vid=TIKTOK_ID))
 
 
-def test_clip_id_is_derived_from_the_link_not_minted(api):
-    a = api._clip_id_for_source(f"tiktok:{TIKTOK_ID}")
-    b = api._clip_id_for_source(f"tiktok:{TIKTOK_ID}")
-    assert a == b and len(a) == 32
-    assert a != api._clip_id_for_source(f"youtube:{TIKTOK_ID}")
+def test_a_link_lessons_id_cannot_be_worked_out_from_the_link(api, fake_ytdlp):
+    """Tracker 13: the id was sha256(source_key), so knowing the TikTok was
+    enough to find or remove the lesson. Now it is random, like an upload's."""
+    import hashlib
+    first = _paste(api)
+    assert len(first.clip_id) == 32
+    assert first.clip_id != hashlib.sha256(f"tiktok:{TIKTOK_ID}".encode()).hexdigest()[:32]
+    # Two different links: two unrelated random ids.
+    fake_ytdlp.info, fake_ytdlp.video = _info(vid="1"), b"other-video"
+    assert _paste(api).clip_id != first.clip_id
+
+
+def test_a_lesson_made_before_random_ids_keeps_its_id(api, fake_ytdlp):
+    """Existing lessons keep their derived ids: the index's source_key finds them."""
+    import hashlib
+    import retention
+    old = hashlib.sha256(f"tiktok:{TIKTOK_ID}".encode()).hexdigest()[:32]
+    retention.write_index(api.results_volume, [
+        {"clip_id": old, "job_id": f"job_{old}", "source_key": f"tiktok:{TIKTOK_ID}", "sha256": "0" * 64}])
+    _succeed(api, types.SimpleNamespace(job_id=f"job_{old}"))
+    api.results_volume.files[f"/job_{old}.job-meta.json"] = json.dumps({"clip_id": old}).encode()
+    again = _paste(api)
+    assert (again.clip_id, again.deduplicated) == (old, True)
+    assert fake_ytdlp.downloads == 0
+
+
+def test_the_per_platform_fetch_cap_answers_429_before_any_download(api, fake_ytdlp, monkeypatch):
+    """The wiring (the counting itself is test_ratelimit.py, against Postgres)."""
+    import ratelimit
+    from fastapi import HTTPException
+    hosts = []
+
+    def full(host):
+        hosts.append(host)
+        raise ratelimit.Limited("fetch_limit_reached", "We fetch only so many TikTok videos an hour.", 600)
+    monkeypatch.setattr(ratelimit, "charge_fetch", full)
+    with pytest.raises(HTTPException) as e:
+        _paste(api)
+    assert e.value.status_code == 429 and e.value.detail["error"]["code"] == "fetch_limit_reached"
+    assert hosts == ["tiktok"] and fake_ytdlp.downloads == 0 and api._spawned == []
 
 
 def test_only_tiktok_and_youtube_hosts_are_fetched():
@@ -296,6 +330,7 @@ def test_credit_carries_caption_and_music_fields_only_when_found():
 
 def test_repasting_a_link_adds_the_new_credit_fields(api, fake_ytdlp):
     first = _paste(api)
+    _succeed(api, first)
     # A lesson credited before these fields existed, with a tracking-param URL.
     path = f"/{first.job_id}.job-meta.json"
     meta = json.loads(api.results_volume.files[path])
@@ -345,18 +380,22 @@ def test_youtube_bot_check_is_host_blocked_not_login():
 def test_simultaneous_pastes_cannot_produce_two_lessons(api, fake_ytdlp):
     """The known race: two people paste one link inside the download window.
 
-    Neither request can see the other's index entry, so both reach dispatch.
-    They must still agree on one clip_id -- that is what the derived id buys,
-    and losing this race must cost GPU money, never a split lesson.
+    The second request's lookup ran before the first wrote its index entry,
+    so both download. Ids are random now, so they no longer agree by
+    construction: the claim under the index lock makes the second adopt the
+    first, takes back what it stored, and spends no GPU.
     """
     first = _paste(api)
-    # The second request started before the first wrote anything a lookup
-    # could find: wipe the index to reproduce exactly that window.
-    import retention
-    retention.write_index(api.results_volume, [])
+    _succeed(api, first)  # in production: the first one's `queued` jobs row
+    real = api._find_by_source
+    api._find_by_source = lambda key: None  # the second one looked too early
     second = _paste(api)
-    assert second.clip_id == first.clip_id
-    assert second.job_id == first.job_id
+    api._find_by_source = real
+    assert (second.clip_id, second.job_id, second.deduplicated) == (first.clip_id, first.job_id, True)
+    assert len(api._spawned) == 1, "one GPU run"
+    assert set(api.uploads_volume.files) == {f"/{first.clip_id}.mp4"}, "the loser's copy is taken back"
+    import retention
+    assert [e["clip_id"] for e in retention.read_index(api.results_volume)] == [first.clip_id]
 
 
 def test_a_removed_link_lesson_is_rebuilt_not_resurrected(api, fake_ytdlp):

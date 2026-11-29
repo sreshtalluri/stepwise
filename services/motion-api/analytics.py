@@ -402,7 +402,7 @@ def rollup(conn, dry_run: bool = False) -> dict:
             conn.execute(
                 "INSERT INTO event_daily (day, name, n, visitors) "
                 "SELECT occurred_at::date, '_visitors', count(*), count(DISTINCT day_hash) "
-                f"FROM events WHERE occurred_at < {cutoff} AND name NOT IN ('dispatch', 'removal') "
+                f"FROM events WHERE occurred_at < {cutoff} AND name NOT IN ('dispatch', 'removal', 'fetch') "
                 "GROUP BY 1 ON CONFLICT (day, name, detail) DO NOTHING")
             conn.execute(f"DELETE FROM events WHERE occurred_at < {cutoff}")
         conn.execute("DELETE FROM analytics_salts WHERE day < %s", (_today(),))
