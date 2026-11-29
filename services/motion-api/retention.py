@@ -152,6 +152,8 @@ def clip_artifact_paths(results_listing: list[str], clip_id: str, job_id: str | 
         f"/{clip_id}.beats.json",
         # The detector's 2D keypoints of the person in the clip (milestones.py).
         f"/{clip_id}.detections.json",
+        # Everyone else pass 1 saw (crowd, passers-by), boxes and keypoints.
+        f"/{clip_id}.extras.json.gz",
         f"/{clip_id}.last-access.json",
     ]
     job_ids = {j for j in (job_id, f"job_{clip_id}") if j}

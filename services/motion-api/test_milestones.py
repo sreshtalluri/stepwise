@@ -48,10 +48,12 @@ def test_detections_404_then_served_then_gone_after_removal(api):
     assert e.value.status_code == 404
 
     r["/abc.detections.json"] = b'{"dancers":[]}'
+    r["/abc.extras.json.gz"] = b"crowd"
     assert api.get_job_detections("job_abc").body == b'{"dancers":[]}'
 
     api.remove_lesson("abc", _removal(api), NO_REQUEST)
     assert "/abc.detections.json" not in r
+    assert "/abc.extras.json.gz" not in r, "the people behind the dancer go with the lesson"
     with pytest.raises(HTTPException) as e:
         api.get_job_detections("job_abc")
     assert e.value.status_code == 410

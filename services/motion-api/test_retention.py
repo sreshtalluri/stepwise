@@ -318,6 +318,7 @@ def test_expiry_and_takedown_delete_the_same_set(api):
     for expected in ("/abc.mp4", "/abc.npz", "/abc_track1.glb", "/abc_track2.glb",
                      "/abc.motion-result.json.gz", "/abc.export-manifest.json",
                      "/abc.performance.json", "/abc.beats.json", "/abc.detections.json",
+                     "/abc.extras.json.gz",
                      "/abc.last-access.json", "/job_abc.job-status.json", "/job_abc.job-meta.json"):
         assert expected in flat, f"{expected} would survive deletion"
 
