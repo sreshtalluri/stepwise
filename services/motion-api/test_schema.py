@@ -264,6 +264,48 @@ def test_volume_mode_never_touches_the_database(monkeypatch):
     assert jobstore.read_status(vol, "job_z", lambda _j: "z") == doc
 
 
+def test_postgres_outage_serves_the_volume_document(monkeypatch):
+    """Neon down must not 500 every poll: the worker's Volume document still
+    answers."""
+    monkeypatch.setenv("STEPWISE_JOB_BACKEND", "postgres")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    import jobstore
+
+    def down(_job_id):
+        raise OSError("neon is down")
+    monkeypatch.setattr(jobstore, "_pg_read", down)
+    vol = FakeVolume()
+    doc = _status("job_o")
+    vol.files["/job_o.job-status.json"] = json.dumps(doc).encode()
+    assert jobstore.read_status(vol, "job_o", lambda _j: "o") == doc
+    assert jobstore.read_status(vol, "job_none", lambda _j: "n") is None  # -> api's "queued"
+
+
+@pytest.mark.skipif(not DATABASE_URL, reason="no DATABASE_URL")
+def test_concurrent_index_appends_lose_nothing(store, db):
+    """Two uploads writing the fingerprint index at once used to drop one
+    entry; update_index serialises them across replicas."""
+    import threading
+    import time
+
+    import retention
+
+    class SlowVolume(FakeVolume):
+        def read_file_into_fileobj(self, path, buf):
+            super().read_file_into_fileobj(path, buf)
+            time.sleep(0.05)  # widen the read-modify-write window
+
+    vol = SlowVolume()
+    threads = [threading.Thread(target=retention.update_index,
+                                args=(vol, lambda e, i=i: e + [{"clip_id": str(i)}]))
+               for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(e["clip_id"] for e in retention.read_index(vol)) == [str(i) for i in range(8)]
+
+
 def test_failed_status_round_trips_its_error_object(store, db):
     db.execute("INSERT INTO clips (clip_id, content_sha256, fingerprint) VALUES ('e', 'he', '{}')")
     doc = _status("job_e", state="failed", progress=None, stage_message="",

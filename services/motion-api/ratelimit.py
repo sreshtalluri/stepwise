@@ -1,17 +1,19 @@
 """Who may start a GPU run, and how many runs a day there are.
 
-Every reconstruction is ~$0.08 of L40S (api.py's measured $0.0839), and a
+Every reconstruction costs GPU (about $0.25-0.35 a job all-in as of 2026-11:
+the L40S stage, the pre-warm's cold start and model load, the export), and a
 public URL means anyone can loop a script at `POST /clips`. Two ceilings:
 
-    per client IP   STEPWISE_LIMIT_IP_HOUR   (default 5)   -- a learner making
-                    STEPWISE_LIMIT_IP_DAY    (default 20)     a lesson takes minutes
-                                                              each; 5 an hour is
-                                                              generous, 20 a day is
-                                                              a whole practice night
-    everyone        STEPWISE_LIMIT_GLOBAL_DAY (default 200) -- worst case $17/day,
-                                                              ~$500/month, and the
-                                                              only ceiling a spoofed
-                                                              header cannot dodge
+    per client IP   STEPWISE_LIMIT_IP_HOUR   (default 20)  -- an IP is often a
+                    STEPWISE_LIMIT_IP_DAY    (default 50)     whole studio or campus
+                                                              behind one NAT, so
+                                                              these are per network,
+                                                              not per person
+    everyone        STEPWISE_LIMIT_GLOBAL_DAY (default 200) -- the spend guard:
+                                                              worst case ~$70/day,
+                                                              and the only ceiling
+                                                              a spoofed header
+                                                              cannot dodge
 
 **Only a real dispatch is charged.** `charge()` is called at the top of
 `api._store_and_dispatch`, i.e. after both dedupe layers have said "no existing
@@ -31,11 +33,16 @@ lesson down does not refund its dispatch.
 ponytail: the daily salt means the per-IP counts reset at UTC midnight rather
 than rolling -- the price of cross-day unlinkability. Accepted.
 
-**Degrades to allow.** No Postgres (the Volume job backend) means no shared
+**No Postgres configured: allow.** The Volume job backend means no shared
 counter across Modal replicas, and an in-memory one would be a limit per
 container, which is not a limit. So it allows, and says so once in the log --
-the same stance /health takes on missing config. A database error on the way
-also allows (logged every time): a DB hiccup must not take uploads down.
+the same stance /health takes on missing config.
+
+**A database error: dispatch fails closed, removal fails open.** A dispatch
+(charge/check) that cannot count is refused with a 503 "try again shortly":
+an outage that allowed every dispatch would turn the global cap -- the spend
+guard -- off exactly when nobody is watching it. A removal that cannot count
+still goes through: taking a lesson down must never wait on the database.
 """
 from __future__ import annotations
 
@@ -55,9 +62,9 @@ _warned = False
 
 
 class Limited(Exception):
-    def __init__(self, code: str, message: str, retry_after: int):
+    def __init__(self, code: str, message: str, retry_after: int, status: int = 429):
         super().__init__(code)
-        self.code, self.message, self.retry_after = code, message, retry_after
+        self.code, self.message, self.retry_after, self.status = code, message, retry_after, status
 
 
 def _limit(name: str, default: int) -> int:
@@ -118,12 +125,12 @@ def check(ip: str) -> None:
     download. charge() still decides at dispatch; this only stops an IP that
     is already over from making us fetch a video first.
     """
-    _guarded(lambda: _charge(ip, None, None))
+    _guarded(lambda: _charge(ip, None, None), fail_closed=True)
 
 
 def charge(ip: str, job_id: str, clip_id: str) -> None:
     """Record one dispatch for `ip`, or raise Limited without recording it."""
-    _guarded(lambda: _charge(ip, job_id, clip_id))
+    _guarded(lambda: _charge(ip, job_id, clip_id), fail_closed=True)
 
 
 def charge_removal(ip: str, clip_id: str, relationship: str) -> None:
@@ -139,7 +146,7 @@ def charge_removal(ip: str, clip_id: str, relationship: str) -> None:
     _guarded(lambda: _charge_removal(ip, clip_id, relationship))
 
 
-def _guarded(fn) -> None:
+def _guarded(fn, fail_closed: bool = False) -> None:
     global _warned
     if not jobstore.postgres_enabled():
         if not _warned:
@@ -151,14 +158,39 @@ def _guarded(fn) -> None:
     except Limited:
         raise
     except Exception as e:  # noqa: BLE001
-        print(f"[ratelimit] could not check limits, allowing: {type(e).__name__}: {e}")
+        if not fail_closed:
+            print(f"[ratelimit] could not check limits, allowing: {type(e).__name__}: {e}")
+            return
+        print(f"[ratelimit] could not check limits, refusing dispatch: {type(e).__name__}: {e}")
+        _once_a_day("db", "Dispatch refused: rate-limit database unreachable",
+                    error=type(e).__name__)
+        raise Limited("limits_unavailable",
+                      "We can't start new lessons right this minute. Try again shortly -- "
+                      "lessons already made still open.", 60, status=503) from None
+
+
+_SENT: dict[str, dt.date] = {}
+
+
+def _once_a_day(what: str, text: str, **tags) -> None:
+    """A Sentry message the first time `what` happens each UTC day, per
+    container (the analytics PostHog-cap pattern). Never raises."""
+    today = dt.datetime.now(dt.timezone.utc).date()
+    if _SENT.get(what) == today:
+        return
+    _SENT[what] = today
+    try:
+        import observability
+        observability.message(text, "web", level="warning", **tags)
+    except Exception:  # noqa: BLE001 -- an alert must never break a request
+        pass
 
 
 def _charge(ip: str, job_id: str, clip_id: str) -> None:
     now = dt.datetime.now(dt.timezone.utc)
     midnight = dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time(), dt.timezone.utc)
-    ip_hour, ip_day, global_day = (_limit("STEPWISE_LIMIT_IP_HOUR", 5),
-                                   _limit("STEPWISE_LIMIT_IP_DAY", 20),
+    ip_hour, ip_day, global_day = (_limit("STEPWISE_LIMIT_IP_HOUR", 20),
+                                   _limit("STEPWISE_LIMIT_IP_DAY", 50),
                                    _limit("STEPWISE_LIMIT_GLOBAL_DAY", 200))
 
     with jobstore.connection() as conn, conn.transaction():
@@ -184,6 +216,7 @@ def _charge(ip: str, job_id: str, clip_id: str) -> None:
         n, oldest = window(24, by_ip=False)
         if n >= global_day:
             s = wait(oldest, 24)
+            _once_a_day("cap", "Global daily dispatch cap reached", cap=str(global_day))
             raise Limited("daily_limit_reached",
                           "New lessons are paused for now — today's limit is reached. "
                           f"Try again {_loosely(s)}. Lessons already made still open.", s)
@@ -191,13 +224,13 @@ def _charge(ip: str, job_id: str, clip_id: str) -> None:
         if n >= ip_day:
             s = wait(oldest, 24, cap=midnight)  # the salt rotates at midnight
             raise Limited("too_many_lessons",
-                          f"You have started {ip_day} lessons today, which is the limit. "
+                          f"{ip_day} lessons have been started from this network today, which is the limit. "
                           f"Try again {_loosely(s)}.", s)
         n, oldest = window(1, by_ip=True)
         if n >= ip_hour:
             s = wait(oldest, 1, cap=midnight)
             raise Limited("too_many_lessons",
-                          f"You have started {ip_hour} lessons this hour, which is the limit. "
+                          f"{ip_hour} lessons have been started from this network in the last hour, which is the limit. "
                           f"Try again {_loosely(s)}.", s)
 
         if job_id is None:
