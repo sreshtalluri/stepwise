@@ -146,6 +146,30 @@ def test_associate_tracks_drops_unmatched_track():
     assert len(out_ids) == 0
 
 
+def test_first_frame_is_tracked():
+    """ByteTrack reports nothing on its first update; the clip's frame 0 must
+    still come back with its people (a stand-in tracker that behaves the same)."""
+    from rtmo_detector import RTMODetector
+
+    class FirstUpdateSilent:
+        n = 0
+
+        def update(self, dets):
+            self.n += 1
+            if self.n == 1:
+                return np.zeros((0, 7), dtype=np.float32)
+            return np.concatenate([dets[:, :4], np.ones((len(dets), 1))], axis=1)
+
+    d = object.__new__(RTMODetector)
+    box = np.array([[10, 10, 60, 160]], dtype=np.float32)
+    d.rtmo = lambda img, nms_thr, score_thr: (box, np.array([0.9]), np.zeros((1, 17, 2)), np.ones((1, 17)))
+    d.tracker, d._primed = FirstUpdateSilent(), False
+    out = d.run_human_detection(None)
+    assert out["track_ids"].tolist() == [1]
+    assert d.run_human_detection(None)["track_ids"].tolist() == [1]  # primed once, not every frame
+    assert d.tracker.n == 3
+
+
 if __name__ == "__main__":
     tests = [v for k, v in list(globals().items()) if k.startswith("test_")]
     for t in tests:
