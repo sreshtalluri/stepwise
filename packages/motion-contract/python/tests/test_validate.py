@@ -163,6 +163,17 @@ def test_weak_proposal_carries_its_alternates_and_its_reason(failure_lesson):
     assert sorted(a["label"] for a in proposed["alternates"]) == ["double-time", "half-time"]
 
 
+def test_four_three_tempo_alternate_is_valid_and_unknown_labels_are_not(good_lesson):
+    # Widened enum (additive): beat_detect offers 4:3 / 3:4 when onsets repeat there too.
+    doc = copy.deepcopy(good_lesson)
+    pc = doc["proposed_counts"]
+    pc["alternates"].append({"label": "4:3", "seconds_per_count": pc["seconds_per_count"] * 0.75,
+                             "bpm": pc["bpm"] * 4 / 3})
+    assert validate_motion_result(doc).errors == []
+    pc["alternates"][-1]["label"] = "5:4"
+    assert validate_motion_result(doc).valid is False
+
+
 def test_job_status_minimal_queued_job_is_valid():
     result = validate_job_status(
         {

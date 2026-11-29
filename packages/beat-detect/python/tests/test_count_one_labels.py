@@ -1,9 +1,10 @@
 """Count 1 against the owner's labels (evaluation/labels/count_one.json).
 
 A hit is the same bar phase as the label and within 70 ms of it (label moved
-by whole bars). Offline, this replays Beat This!'s recorded beats, downbeats
-and per-beat kick accents for each clip (tests/fixtures/beat-this-recorded.json),
-so it runs the real grid fit and count-1 rule without the model or the video.
+by whole bars). Offline, this replays Beat This!'s recorded beats, downbeats,
+final0 + small0 downbeat probabilities and per-beat kick accents for each clip
+(tests/fixtures/beat-this-recorded.json), so it runs the real grid fit and
+count-1 rule without the model or the video.
 
 Scoring the live model on real audio instead:
 
@@ -25,13 +26,14 @@ LABELS = json.loads((ROOT / "evaluation/labels/count_one.json").read_text())["la
 RECORDED = json.loads((Path(__file__).parent / "fixtures/beat-this-recorded.json").read_text())
 PHASE_CONFIDENT = 0.5  # count_one_confidence below this: count 1 is a guess
 
-# Known misses, 2026-09-25: all ~150 BPM, all exactly one beat off, all with
-# the kick rule overruling the model's (correct) downbeat. A fix flips these
-# to XPASS, which fails the run (strict) until the entry is removed here.
-KNOWN_MISSES = {"mirror", "mirror-cut-12s", "tiktok-44s"}
-# Hits where the kick rule and the model disagree or the kick rule is a tie,
-# so phase confidence is honestly low even though the pick was right.
-LOW_CONFIDENCE_HITS = {"solo-07", "hoodie-followcam"}
+# Known miss, 2026-11-28: final0 is confidently half a bar off, small0 is
+# right, the average sides with final0. It reads < 0.5 and the label is the
+# first alternate. (The kick rule had it right; the three ~150 BPM clips it
+# got wrong now hit.) A fix flips it to XPASS, which fails the run (strict)
+# until the entry is removed here.
+KNOWN_MISSES = {"solo-07"}
+# Hits where the evidence disagrees, so phase confidence is honestly low.
+LOW_CONFIDENCE_HITS: set[str] = set()
 
 
 def score(label: dict, count_one_s: float, spc: float) -> tuple[bool, int, float]:
@@ -45,9 +47,13 @@ def score(label: dict, count_one_s: float, spc: float) -> tuple[bool, int, float
 
 def _replay(monkeypatch, tmp_path, clip):
     rec = RECORDED[clip]
-    monkeypatch.setattr(propose, "_track_beats",
-                        lambda y, sr: (np.asarray(rec["beats"], float), np.asarray(rec["downbeats"], float)))
-    monkeypatch.setattr(propose, "_beat_accents", lambda y, sr, beats: np.asarray(rec["accents"], float))
+    beats = np.asarray(rec["beats"], float)
+    probs = np.zeros((2, int(beats.max() * 50) + 3))
+    probs[:, np.round(beats * 50).astype(int)] = rec["down_probs"]
+    monkeypatch.setattr(propose, "_track_beats", lambda y, sr: (beats, np.asarray(rec["downbeats"], float), probs))
+    # Recorded per beat; the grid fit may hand back a subset.
+    monkeypatch.setattr(propose, "_beat_accents", lambda y, sr, b: np.asarray(rec["accents"], float)[
+        np.abs(beats[None, :] - np.asarray(b)[:, None]).argmin(1)])
     wav = tmp_path / "silence.wav"
     sf.write(str(wav), np.zeros(22050, np.float32), 22050)
     return propose_grid(wav)
@@ -55,7 +61,7 @@ def _replay(monkeypatch, tmp_path, clip):
 
 @pytest.mark.parametrize("label", [
     pytest.param(lb, id=lb["clip"], marks=pytest.mark.xfail(
-        strict=True, reason="known miss: one beat off at ~150 BPM, kick rule overrules the model"))
+        strict=True, reason="known miss: final0 half a bar off, outvotes small0"))
     if lb["clip"] in KNOWN_MISSES else pytest.param(lb, id=lb["clip"])
     for lb in LABELS])
 def test_count_one_matches_the_owner_label(label, monkeypatch, tmp_path):
