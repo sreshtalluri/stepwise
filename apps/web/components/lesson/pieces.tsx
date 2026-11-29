@@ -1231,14 +1231,20 @@ export function useLessonKeys(l: Lesson) {
   const ref = useRef(l);
   ref.current = l;
   useEffect(() => {
+    let clicked: Element | null = null;
+    const onPointer = (e: PointerEvent) => void (clicked = (e.target as Element | null)?.closest?.("button") ?? null);
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Tab") clicked = null;
       const el = e.target as HTMLElement | null;
       if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const x = ref.current;
       const k = e.key.toLowerCase();
       if (e.code === "Space") {
-        if (el?.tagName === "BUTTON") return; // the focused button gets its own space
+        // A button reached by Tab gets its own space. One that was only clicked keeps
+        // focus too (Chromium), and Space there plays and pauses. (:focus-visible
+        // cannot tell them apart: Chromium turns it on at the first key press.)
+        if (el?.tagName === "BUTTON" && el !== clicked) return;
         e.preventDefault();
         x.togglePlay();
       } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -1255,7 +1261,11 @@ export function useLessonKeys(l: Lesson) {
       else if (k === "l") (x.loop ? x.setLoop(null) : x.stepLoop(0));
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPointer, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointer, true);
+    };
   }, []);
 }
 
