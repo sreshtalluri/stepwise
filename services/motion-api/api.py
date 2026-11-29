@@ -1004,8 +1004,8 @@ def get_job_status(job_id: str) -> dict:
 # ---------------------------------------------------------------------------
 # POST /jobs/{job_id}/retry -- spec item 5: retryable is decided here, not
 # auto-retried. A genuine pipeline/export crash (retryable=true) gets a
-# manual retry button in the UI that calls this; "too_many_dancers"
-# (retryable=false) has nothing this endpoint can do about it -- refused.
+# manual retry button in the UI that calls this; a retryable=false error
+# has nothing this endpoint can do about it -- refused.
 # Deliberately NOT automatic: auto-retrying a crash means silently spending
 # GPU time on the same crash again with no backoff/circuit-breaker, which is
 # out of scope to build correctly right now (see report).

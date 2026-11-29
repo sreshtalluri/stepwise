@@ -628,7 +628,7 @@ class MotionResult(BaseModel):
     joint_hierarchy: JointHierarchy
     persons: list[PersonResult] = Field(
         ...,
-        description="One entry per confidently-tracked dancer, up to 6 (PRD §5, revised 2026-09-18: full SAM 3D Body reconstruction runs for every confidently-tracked dancer in frame, cost scaling linearly per dancer — not just partial/on-demand reconstruction for extras). A clip with more than 6 confidently-tracked dancers is refused before reconstruction (see evaluation/clips.yaml's former `violator-duet` entry, repurposed for this case) rather than partially processed. Do not special-case length 1 in consumers — solo clips are simply the length-1 case of the same shape.",
+        description="One entry per confidently-tracked dancer, up to 6 (PRD §5, revised 2026-09-18: full SAM 3D Body reconstruction runs for every confidently-tracked dancer in frame, cost scaling linearly per dancer — not just partial/on-demand reconstruction for extras). With more than 6 people in frame, the 6 main dancers are kept and everyone else is left out (tools/dancer_select.py); no clip is refused for its head count. Do not special-case length 1 in consumers — solo clips are simply the length-1 case of the same shape.",
         max_length=6,
         min_length=1,
     )

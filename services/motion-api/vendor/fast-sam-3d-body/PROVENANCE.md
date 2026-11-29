@@ -62,11 +62,13 @@ demo scripts).
 - `sam_3d_body/sam_3d_body_estimator.py`: `process_one_image`'s per-person
   output dict now includes `"skel_state"` (the estimator's raw (127, 8) array
   for that person), sourced from the above.
-- `tools/process_clip.py`: two-pass structure (detect-only pass to count
-  confidently-tracked dancers and decide refusal, then a reconstruction pass
-  for confidently-tracked track ids only, capped at `MAX_DANCERS = 6`), an
-  `on_progress` callback for job-status wiring, and `refusal_reason_for` as
-  pure, independently-testable decision logic (see `test_process_clip.py`).
+- `tools/process_clip.py`: two-pass structure (detect-only pass to pick the
+  main dancers, then a reconstruction pass for those track ids only, at most
+  `dancer_select.MAX_MAIN = 6`; nobody is refused any more) and an
+  `on_progress` callback for job-status wiring (see `test_process_clip.py`).
+- `tools/dancer_select.py`: new file, not upstream. Which of track_hygiene's
+  bodies are the main dancers (presence, size, box-relative motion,
+  centrality); the rest are extras. Pure numpy; `test_dancer_select.py`.
 - `tools/track_hygiene.py`: new file, not upstream. Decides which ByteTrack ids
   are dancers after the detect-only pass (stitches one body's fragments and
   duplicate boxes into one id, drops blips and reflections); replaced the old

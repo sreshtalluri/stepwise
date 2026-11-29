@@ -527,8 +527,8 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     (services/motion-api/api.py writes it to the `stepwise-uploads` Volume) or
     an evaluation/clips.yaml clip (the `stepwise-eval` Volume, checked as a
     fallback so evaluation/*.py's existing calls are unaffected) -- through
-    RTMO+ByteTrack -> SAM3DBodyEstimator, every confidently-tracked dancer up
-    to the 6-dancer cap (docs/PRD.md section 5's revised multi-dancer MVP).
+    RTMO+ByteTrack -> SAM3DBodyEstimator, every main dancer, up to 6; everyone
+    else in frame is an extra (tools/dancer_select.py), never reconstructed.
 
     W8: emits job-status.schema.json-compliant progress documents to the
     results Volume as `{job_id}.job-status.json`, one write per real pipeline
@@ -548,6 +548,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     sidecar after the detection pass, so the processing screen can show real
     intermediate results instead of a spinner.
     """
+    import gzip
     import json
     import os
     import shutil
@@ -561,7 +562,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     sys.path.insert(0, "/app")
     import observability
     import retention
-    from milestones import build_detections, counts_milestone
+    from milestones import build_detections, build_extras, counts_milestone
 
     job_id = job_id or f"job_{clip_id}_{int(time.time())}"
     # Before every durable write: a removal raises retention.Removed here and
@@ -609,7 +610,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
         stage_at.setdefault("finishing" if progress == 0.95 else stage, time.time())
         if frames_done is not None:
             milestones["frames_done"], milestones["frames_total"] = frames_done, frames_total
-        write_status("refused" if stage == "refused" else "processing", message, progress)
+        write_status("processing", message, progress)
 
     def on_detections(d: dict) -> None:
         # Best-effort: a sidecar that fails to write costs the overlay, never the job.
@@ -620,6 +621,11 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
             with open(f"{RESULTS_DIR}/{clip_id}.detections.json", "w") as f:
                 json.dump(doc, f, separators=(",", ":"))
             milestones["dancers"] = len(d["confident_track_ids"])
+            if d["extra_track_ids"]:
+                doc = build_extras(d["sample_times_s"], d["raw_detections"], d["extra_track_ids"],
+                                   d["frame_width"], d["frame_height"])
+                with gzip.open(f"{RESULTS_DIR}/{clip_id}.extras.json.gz", "wt") as f:
+                    json.dump(doc, f, separators=(",", ":"))
         except Exception as e:  # noqa: BLE001
             print(f"[detections] {clip_id}: sidecar not written ({type(e).__name__}: {e})")
 
@@ -671,25 +677,6 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     wall_s = time.time() - t0
     stage_at["processed"] = time.time()
 
-    if result.get("refused"):
-        # job-status "state" has no dedicated refused value (job-status.schema.json
-        # only has queued/processing/succeeded/failed) -- a refusal IS a completed,
-        # non-retryable failure from the caller's point of view, not a crash.
-        write_status(
-            "failed", "",
-            None,
-            error={
-                "code": "too_many_dancers",
-                "message": result["refusal_message"],
-                "retryable": False,
-            },
-        )
-        print(f"REFUSED: {result['refusal_message']}")
-        return {
-            "refused": True,
-            "n_confident_dancers": result["n_confident_dancers"],
-        }
-
     out_path = f"{RESULTS_DIR}/{clip_id}.npz"
     guard()
     save_clip_result(result, out_path)
@@ -710,6 +697,9 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
         # why (tools/track_hygiene.py). Operator-only: motion_result.py passes
         # just the three numbers above into the MotionResult.
         "track_hygiene": result.get("track_hygiene", []),
+        # Who is a main dancer and who an extra, with the numbers behind it
+        # (tools/dancer_select.py). Operator-only, like track_hygiene.
+        "dancer_selection": result.get("dancer_selection", []),
         "stage_at": {k: round(v, 2) for k, v in stage_at.items()},
     }
     guard()
