@@ -25,6 +25,22 @@ Two things the processing screen uses to make the wait useful:
    same set pass 2 reconstructs, so a one-frame false detection never gets a
    skeleton. ~60 KB per dancer for a 60 s clip.
 
+3. `build_extras(...)`: `{clip_id}.extras.json.gz`, everyone pass 1 kept as a
+   real body who is NOT a main dancer (tools/dancer_select.py: a crowd, a
+   passer-by, the opponent waiting his turn). Pipeline-internal, read by
+   nothing yet: it is what a later "show more people" needs to reconstruct one
+   extra without detecting again -- the npz that holds every detection is
+   deleted after export. Every frame, in pixels, exactly as pass 2 gets them:
+
+       {"fps": 15.0, "width": 720, "height": 1280,
+        "extras": [{"id": 345, "frames": [i, ...], "boxes": [[x1, y1, x2, y2], ...],
+                    "keypoints": [[[x, y, score], ... 17], ...],
+                    "thumb": {"time": t, "box": [x1, y1, x2, y2]}}]}
+
+   `thumb` is the frame where the extra's box is biggest, box in [0, 1], for
+   a picker tile. Removal deletes the file with the rest of the lesson
+   (retention.clip_artifact_paths).
+
 Plain python, no numpy, so both api.py and the GPU worker import it and it is
 unit-testable anywhere.
 """
@@ -74,3 +90,30 @@ def build_detections(sample_times_s, raw_detections, confident_track_ids,
         "times": [round(times[i], 3) for i in idx],
         "dancers": [{"id": tid, "points": dancers[tid]} for tid in ids],
     }
+
+
+def build_extras(sample_times_s, raw_detections, extra_track_ids,
+                 frame_width: int, frame_height: int) -> dict:
+    times = [float(t) for t in sample_times_s]
+    fps = (len(times) - 1) / max(1e-6, times[-1] - times[0]) if len(times) > 1 else 0.0
+    w, h = max(1, frame_width), max(1, frame_height)
+    extras = {int(t): {"id": int(t), "frames": [], "boxes": [], "keypoints": []} for t in extra_track_ids}
+    for i, det in enumerate(raw_detections):
+        for n, tid in enumerate(list(det["track_ids"])):
+            e = extras.get(int(tid))
+            if e is None:
+                continue
+            e["frames"].append(i)
+            e["boxes"].append([round(float(v), 1) for v in det["boxes"][n]])
+            e["keypoints"].append([[round(float(p[0]), 1), round(float(p[1]), 1), round(float(p[2]), 2)]
+                                   for p in det["keypoints"][n]])
+    out = []
+    for e in extras.values():
+        if not e["frames"]:
+            continue
+        x1, y1, x2, y2 = max(e["boxes"], key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+        i = e["frames"][e["boxes"].index([x1, y1, x2, y2])]
+        e["thumb"] = {"time": round(times[i], 3),
+                      "box": [round(x1 / w, 3), round(y1 / h, 3), round(x2 / w, 3), round(y2 / h, 3)]}
+        out.append(e)
+    return {"fps": round(fps, 3), "width": frame_width, "height": frame_height, "extras": out}

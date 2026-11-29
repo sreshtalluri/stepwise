@@ -1,11 +1,11 @@
 # Not part of upstream Fast-SAM-3D-Body -- see PROVENANCE.md.
-"""Runnable self-check for process_clip.py's pure dancer-cap logic (W8).
+"""Runnable self-check for process_clip.py's pure logic.
 
-No ffmpeg, torch, GPU, or detector needed -- refusal_reason_for is plain
-logic. Which tracks count as dancers is test_track_hygiene.py's job.
+No ffmpeg, torch, GPU, or detector needed. Which tracks count as dancers is
+test_track_hygiene.py's and test_dancer_select.py's job.
 Run: python tools/test_process_clip.py
 """
-from process_clip import MAX_DANCERS, _strip_unread, recon_groups, refusal_reason_for
+from process_clip import _strip_unread, recon_groups
 
 
 def test_the_npz_keeps_no_body_shape():
@@ -13,16 +13,6 @@ def test_the_npz_keeps_no_body_shape():
     shape estimate is not persisted; the skeleton that carries limb lengths is."""
     frame = {1: {"skel_state": [1.0], "shape_params": [0.5] * 45, "hand_crop_rect": None}}
     assert _strip_unread([frame, None]) == [{1: {"skel_state": [1.0], "hand_crop_rect": None}}, None]
-
-
-def test_exactly_at_cap_is_not_refused():
-    confident = set(range(MAX_DANCERS))
-    assert refusal_reason_for(len(confident)) is None
-
-
-def test_one_over_cap_is_refused():
-    confident = set(range(MAX_DANCERS + 1))
-    assert refusal_reason_for(len(confident)) == "too_many_dancers"
 
 
 if __name__ == "__main__":

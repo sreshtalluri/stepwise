@@ -18,7 +18,7 @@ execution.
 | | Status | Where |
 |---|---|---|
 | **HTTP API** | **LIVE** | `https://sreshta-talluri--stepwise-motion-web.modal.run` |
-| Dispatch rate limit | **LIVE** — per learner IP (forwarded by the Worker), retries charged and capped at 2, link downloads pre-checked | 5/h · 20/day per IP, 200/day global, `STEPWISE_LIMIT_*` |
+| Dispatch rate limit | **LIVE** — per learner IP (forwarded by the Worker), retries charged and capped at 2, link downloads pre-checked | 20/h · 50/day per IP, 200/day global (fails closed: 503 if the DB is down), `STEPWISE_LIMIT_*` |
 | GPU pipeline | live (unchanged) | Modal app `stepwise-motion`, workspace `sreshta-talluri`, environment `main` |
 | Asset delivery | **LIVE on R2** — restored 2026-09-23 with a new bucket-scoped Account API token (the old R2 keys died with the user token they were minted from; ~1 h outage, lessons fell back to the Volume proxy with no seeking). `/health` checks env names, not access: use `verify_r2_access` | Cloudflare R2 bucket, presigned URLs (no custom domain yet) |
 | Retention sweeper | live, daily | `sweep_expired`, `modal.Period(days=1)` |

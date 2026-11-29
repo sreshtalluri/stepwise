@@ -127,7 +127,7 @@ export interface MotionResult {
   accent_color: AccentColor;
   joint_hierarchy: JointHierarchy;
   /**
-   * One entry per confidently-tracked dancer, up to 6 (PRD §5, revised 2026-09-18: full SAM 3D Body reconstruction runs for every confidently-tracked dancer in frame, cost scaling linearly per dancer — not just partial/on-demand reconstruction for extras). A clip with more than 6 confidently-tracked dancers is refused before reconstruction (see evaluation/clips.yaml's former `violator-duet` entry, repurposed for this case) rather than partially processed. Do not special-case length 1 in consumers — solo clips are simply the length-1 case of the same shape.
+   * One entry per confidently-tracked dancer, up to 6 (PRD §5, revised 2026-09-18: full SAM 3D Body reconstruction runs for every confidently-tracked dancer in frame, cost scaling linearly per dancer — not just partial/on-demand reconstruction for extras). With more than 6 people in frame, the 6 main dancers are kept and everyone else is left out (tools/dancer_select.py); no clip is refused for its head count. Do not special-case length 1 in consumers — solo clips are simply the length-1 case of the same shape.
    *
    * @minItems 1
    * @maxItems 6
@@ -223,7 +223,7 @@ export interface Grounding {
  */
 export interface ProposedCounts {
   /**
-   * Timeline seconds at which the proposal puts count 1. READ THE HONESTY NOTE: this is a heuristic guess at where the DANCER's eight starts (the first kick-accented bar downbeat on Beat This!'s beats after the music starts), checked against four owner-labelled clips. It is the weakest number in this object and the one a learner will most often need to move; count_one_alternates carries the other candidates. A surface that renders it as a settled fact violates DESIGN.md §7h exactly as an overclaim about an occluded limb would.
+   * Timeline seconds at which the proposal puts count 1. READ THE HONESTY NOTE: this is a heuristic guess at where the DANCER's eight starts (the first bar downbeat on Beat This!'s beats after the music starts, bar phase from its final0 and small0 downbeat probabilities), checked against the owner-labelled clips in evaluation/labels/count_one.json. It is the weakest number in this object and the one a learner will most often need to move; count_one_alternates carries the other candidates. A surface that renders it as a settled fact violates DESIGN.md §7h exactly as an overclaim about an occluded limb would.
    */
   count_one_s: number;
   /**
@@ -247,7 +247,7 @@ export interface ProposedCounts {
    */
   alternates: TempoAlternate[];
   /**
-   * OPTIONAL (absent on documents written before it existed). Other beats that could be count 1, on the same seconds_per_count, strongest musical accent first: what a "try another 1" control steps through. Which beat a dancer calls 1 is the weakest guess in this object: the music models disagree with each other about bar phase on 3 of 8 clips.
+   * OPTIONAL (absent on documents written before it existed). Other beats that could be count 1, on the same seconds_per_count, best guess first (the other beat model's pick when the two disagree, then by kick accent): what a "try another 1" control steps through. Which beat a dancer calls 1 is the weakest guess in this object: the music models disagree with each other about bar phase on 3 of 8 clips.
    *
    * @maxItems 3
    */
@@ -257,7 +257,7 @@ export interface ProposedCounts {
     | [CountOneAlternate, CountOneAlternate]
     | [CountOneAlternate, CountOneAlternate, CountOneAlternate];
   /**
-   * OPTIONAL and additive, so no schema_version bump (README): absent on documents written before it existed, and a consumer detects it by presence. How sure the producer is WHICH beat is count 1 (the bar phase), kept separate from `confidence`, which only measures the grid and stays ~0.95 when count 1 is a whole beat off. 0.5 + 0.5 x the weaker vote when the kick-accent rule and the beat model's own downbeats both back count_one_s; at most 0.4 when they disagree or only one has an opinion. Below 0.5, count 1 is a guess and a surface should say so and offer count_one_alternates. On 10 owner-labelled clips (evaluation/labels/count_one.json) the three misses scored 0.00-0.16.
+   * OPTIONAL and additive, so no schema_version bump (README): absent on documents written before it existed, and a consumer detects it by presence. How sure the producer is WHICH beat is count 1 (the bar phase), kept separate from `confidence`, which only measures the grid and stays ~0.95 when count 1 is a whole beat off. Since 2026-11-28: the beat models' averaged downbeat probability on count_one_s's beat of the bar minus the runner-up beat's (documents before that used a kick-rule vote; same scale and same 0.5 line). Below 0.5, count 1 is a guess and a surface should say so and offer count_one_alternates. On the owner-labelled clips (evaluation/labels/count_one.json) the one miss scored 0.31, every hit >= 0.67.
    */
   count_one_confidence?: number;
   /**
@@ -270,13 +270,13 @@ export interface ProposedCounts {
   warnings: string[];
 }
 /**
- * The same beat grid, same count_one_s, re-hypothesized at half or double the subdivision. Autocorrelation beat trackers routinely lock onto 2x or 0.5x the tempo a human would tap, so these are not exotic edge cases — they are the single most likely way the proposal is wrong, and they travel with it so a UI can offer the swap in one tap instead of making the learner re-tap the whole dance.
+ * The same beat grid, same count_one_s, re-hypothesized at half or double the subdivision (or, rarely, 4:3 / 3:4). Autocorrelation beat trackers routinely lock onto 2x or 0.5x the tempo a human would tap, so these are not exotic edge cases — they are the single most likely way the proposal is wrong, and they travel with it so a UI can offer the swap in one tap instead of making the learner re-tap the whole dance.
  */
 export interface TempoAlternate {
   /**
-   * Which re-reading of the same anchor this is.
+   * Which re-reading of the same anchor this is. "4:3" = four counts in the time of three (seconds_per_count x 0.75), "3:4" the reverse (x 4/3): offered only when the clip's onsets repeat about as strongly at that period as at the chosen one. Widened 2026-11-28 (additive, no schema_version bump): a consumer that switches on label must tolerate values it does not know.
    */
-  label: "double-time" | "half-time";
+  label: "double-time" | "half-time" | "4:3" | "3:4";
   seconds_per_count: number;
   bpm: number;
 }

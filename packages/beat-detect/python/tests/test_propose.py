@@ -17,12 +17,24 @@ FIXTURES = Path(__file__).parent / "fixtures"
 RECORDED = json.loads((FIXTURES / "beat-this-recorded.json").read_text())
 
 
+def frames(times, per_model):
+    """(models, frames) downbeat probabilities at 50 fps: each model's value at each time."""
+    times = np.asarray(times, float)
+    out = np.zeros((len(per_model), int(times.max() * 50) + 3))
+    for row, values in zip(out, per_model):
+        row[np.round(times * 50).astype(int)] = values
+    return out
+
+
 @pytest.fixture
 def fake_model(monkeypatch):
-    """Stand in for Beat This!: `fake_model(beats, downbeats)`."""
-    def use(beats, downbeats):
+    """Stand in for Beat This!: `fake_model(beats, downbeats)`; both downbeat
+    heads say 1 on the downbeats unless `probs` gives their frames."""
+    def use(beats, downbeats, probs=None):
+        if probs is None:
+            probs = frames(downbeats, [np.ones(len(downbeats))] * 2) if len(downbeats) else np.zeros((2, 1))
         monkeypatch.setattr(propose, "_track_beats",
-                            lambda y, sr: (np.asarray(beats, float), np.asarray(downbeats, float)))
+                            lambda y, sr: (np.asarray(beats, float), np.asarray(downbeats, float), probs))
     return use
 
 
@@ -114,35 +126,65 @@ def test_bhangra_grid_lands_on_the_beat_not_between(tmp_path, fake_model):
     assert result.warnings == []
 
 
-def test_solo07_drifting_tempo_and_skipped_beat_still_hits_the_label(tmp_path, fake_model):
+def test_solo07_models_disagree_so_count_one_is_a_guess_and_the_label_is_next(tmp_path, fake_model):
     """solo-07 speeds up (~125 -> 129 BPM) and Beat This! skips the beat at
-    ~0.98 s. The old fixed grid drifted and put count 1 at 1.358 s (label
-    1.030 s); Beat This!'s own downbeats are half a bar off (0.02 s). Kicks on
-    the labelled bar phase: the least-squares grid through the recorded beats
-    plus the kick rule land on the label, and the model's pick is the first
-    "try another 1"."""
+    ~0.98 s; the skipped beat keeps its count. final0's downbeats sit half a
+    bar off the owner's 1 (1.030 s), small0's on it. Averaged, final0 wins
+    (recorded probabilities), so count 1 is the known miss in
+    test_count_one_labels.py -- but it reads as a guess, and the first "try
+    another 1" is small0's pick, the label."""
     rec = RECORDED["solo-07"]
     beats = np.array(rec["beats"])
-    _, _, idx = propose._fit_grid(beats)
-    assert list(idx[:4]) == [0, 1, 3, 4]  # the skipped beat keeps its count
-    wav = _render(tmp_path / "solo07.wav", 23.6, hats=beats, kicks=beats[idx % 4 == 2])
-    fake_model(beats, rec["downbeats"])
+    _, _, idx, keep = propose._fit_grid(beats)
+    assert keep.all() and list(idx[:4]) == [0, 1, 3, 4]
+    fake_model(beats, rec["downbeats"], frames(beats, rec["down_probs"]))
 
-    result = propose_grid(wav, clip_duration_s=23.58)
+    result = propose_grid(_render(tmp_path / "solo07.wav", 23.6, hats=beats), clip_duration_s=23.58)
 
-    assert abs(result.count_one_s - rec["label_count_one_s"]) < 0.07, result.count_one_s
-    assert result.count_one_alternates[0].shift_counts == -2  # the model's downbeat, 0.02 s
-    assert result.warnings == []
-
-
-def test_weak_kick_margin_defers_to_the_model_downbeat(tmp_path, fake_model):
-    """No kick at all: the kick rule has nothing to go on, so the model's
-    majority downbeat decides, and the warning says count 1 is a weak guess."""
-    beats = np.arange(0.3, 20, 0.5)
-    fake_model(beats, beats[1::4])
-    result = propose_grid(_render(tmp_path / "hats.wav", 20.0, hats=beats), clip_duration_s=20.0)
-    assert abs(result.count_one_s - beats[1]) < 0.01
+    assert result.count_one_confidence < 0.5
     assert any("weak guess" in w for w in result.warnings)
+    assert abs(result.count_one_alternates[0].count_one_s - rec["label_count_one_s"]) < 0.07
+    assert result.count_one_alternates[0].shift_counts == 2
+
+
+def test_no_downbeat_opinion_is_a_weak_guess(tmp_path, fake_model):
+    """Neither model hears a bar line: count 1 is the first beat, and says so."""
+    beats = np.arange(0.3, 20, 0.5)
+    fake_model(beats, [])
+    result = propose_grid(_render(tmp_path / "hats.wav", 20.0, hats=beats), clip_duration_s=20.0)
+    assert result.count_one_confidence == 0.0
+    assert any("weak guess" in w for w in result.warnings)
+
+
+def test_a_spurious_beat_is_dropped_not_counted(tmp_path, fake_model):
+    """Job 614b: one extra beat 0.30 s after a real one (98 BPM) split a gap
+    into two counts, every later beat sat a count off the line, and the
+    compromise fit put counts ~75 ms off. The refit drops it."""
+    spc = 60 / 98
+    beats = 0.4 + spc * np.arange(48)
+    noisy = np.sort(np.append(beats, beats[20] + 0.30))
+    fake_model(noisy, beats[2::4])
+
+    result = propose_grid(_render(tmp_path / "hats.wav", 31.0, hats=beats), clip_duration_s=31.0)
+
+    assert abs(result.seconds_per_count - spc) < 1e-3, result.seconds_per_count
+    assert abs(result.count_one_s - beats[2]) < 0.01, result.count_one_s
+
+
+def test_four_three_alternate_when_onsets_repeat_at_three_quarters_of_a_count(tmp_path, fake_model):
+    """Job 614b's onsets repeat as strongly at 130 BPM as at the tracked 98:
+    x2 and /2 cannot reach it, so a "4:3" alternate is offered. A plain click
+    track at one tempo gets only the usual two."""
+    spc = 60 / 98
+    beats = 0.4 + spc * np.arange(48)
+    fake_model(beats, beats[::4])
+    plain = propose_grid(_render(tmp_path / "plain.wav", 31.0, hats=beats), clip_duration_s=31.0)
+    assert [a.label for a in plain.alternates] == ["double-time", "half-time"]
+
+    both = propose_grid(_render(tmp_path / "both.wav", 31.0, hats=beats, claps=0.4 + 0.75 * spc * np.arange(64)),
+                        clip_duration_s=31.0)
+    four_three = [a for a in both.alternates if a.label == "4:3"]
+    assert len(four_three) == 1 and abs(four_three[0].bpm - 98 * 4 / 3) < 0.5, both.alternates
 
 
 def test_half_time_beats_are_doubled_and_count_one_is_the_bar_line(tmp_path, fake_model):
@@ -170,11 +212,12 @@ def test_genuinely_slow_song_with_four_beat_bars_is_not_doubled(tmp_path, fake_m
 
 def test_real_model_on_synthesized_solo02_shape(tmp_path):
     """The one test that runs Beat This! itself. Skipped unless torch,
-    beat-this and the cached final0 checkpoint are all present (CI caches it;
-    the Modal image bakes it in)."""
+    beat-this and the cached final0 and small0 checkpoints are all present
+    (CI caches them; the Modal image bakes them in)."""
     pytest.importorskip("beat_this")
-    if not (Path.home() / ".cache/torch/hub/checkpoints/beat_this-final0.ckpt").exists():
-        pytest.skip("final0 checkpoint not cached")
+    for ckpt in ("final0", "small0"):
+        if not (Path.home() / f".cache/torch/hub/checkpoints/beat_this-{ckpt}.ckpt").exists():
+            pytest.skip(f"{ckpt} checkpoint not cached")
     bpm, duration_s, beats = _solo02_shape()
     wav = _render(tmp_path / "solo02.wav", duration_s, hats=beats, kicks=beats[3::4])
 

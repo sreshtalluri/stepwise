@@ -3,11 +3,11 @@
 
 Runs inside cv_image (Modal stage 5). Single-front-static camera. Per the
 2026-09-18 scope revision (docs/PRD.md section 5), multiple dancers ARE in
-the MVP: every confidently-tracked dancer gets full SAM 3D Body
-reconstruction, up to a cap of MAX_DANCERS (W8: replaces the old
-"violator-duet"/different-roles refusal rule, which predates this scope --
-two dancers doing different things is now the normal case, evaluation/
-clips.yaml's `violator-crowd` entry is the too-many-dancers refusal instead).
+the MVP: every MAIN dancer gets full SAM 3D Body reconstruction, up to
+dancer_select.MAX_MAIN. Everyone else in frame -- a crowd, a passer-by, the
+opponent waiting his turn, dancer seven of a class -- is an extra
+(tools/dancer_select.py): not reconstructed, kept for "show more people". No
+clip is refused for having too many people any more.
 Cost is linear per dancer (no cross-dancer motion-correlation shortcut --
 considered and rejected, see docs/GATE-REPORT.md's W8 addendum). What stays
 out of scope here is cross-dancer consensus/identity-swap correction -- this
@@ -33,10 +33,6 @@ from typing import Callable, Optional
 
 import cv2
 import numpy as np
-
-# PRD §5's revised multi-dancer cap (docs/GATE-REPORT.md, W8 addendum): full
-# reconstruction for every confidently-tracked dancer, refuse above this.
-MAX_DANCERS = 6
 
 # Floor for the one track tools/track_hygiene.py never drops (the clip's
 # longest), so a clip with a dancer keeps one. Every other track has to clear
@@ -107,11 +103,6 @@ def recon_groups(people_per_frame: list[int], batch: int = RECON_BATCH) -> list[
     return sorted(groups, key=lambda g: g[-1])
 
 
-def refusal_reason_for(n_confident_dancers: int, max_dancers: int = MAX_DANCERS) -> Optional[str]:
-    """Returns a refusal reason code, or None if the clip should proceed."""
-    return "too_many_dancers" if n_confident_dancers > max_dancers else None
-
-
 def extract_frames(video_path: str, out_dir: str, fps: float = 15.0, max_seconds: float = 60.0) -> list[float]:
     """ffmpeg -> numbered JPEGs, and the exact sample time of each frame.
 
@@ -178,14 +169,10 @@ def process_clip(
     Two passes over the frames, not one:
 
     1. Detection-only pass (cheap: RTMO+ByteTrack, no SAM 3D Body). Decides
-       which track ids are dancers (tools/track_hygiene.py: fragments of one
-       body stitched into one id, blips and reflections dropped) and refuses
-       the whole clip -- before spending any GPU
-       time on reconstruction -- if that count exceeds MAX_DANCERS. This
-       replaces the old "violator-duet"/different-roles refusal rule
-       (docs/OPEN-DECISIONS.md doesn't cover this; the too-many-dancers cap
-       is the new scope's own refusal condition per docs/GATE-REPORT.md's W8
-       addendum, evaluation/clips.yaml's `violator-crowd`).
+       which track ids are real bodies (tools/track_hygiene.py: fragments of
+       one body stitched into one id, blips and reflections dropped), then
+       which of those are the MAIN dancers (tools/dancer_select.py); the rest
+       are extras, handed to `on_detections` and never reconstructed.
     2. Reconstruction pass: full SAM 3D Body reconstruction for every
        confidently-tracked dancer (docs/PRD.md section 5's multi-dancer MVP).
        A track that never became "confident" still gets its raw detection
@@ -205,10 +192,6 @@ def process_clip(
     CROSS can still swap ids -- no cross-dancer identity correction happens
     here, matching the multi-dancer scope revision's explicit non-goals
     (docs/PRD.md section 5).
-
-    If the clip is refused (too many confidently-tracked dancers), returns a
-    dict with `refused=True` and no reconstruction data -- callers must check
-    this before treating the result as a normal MotionResult source.
     """
     import torch
 
@@ -216,6 +199,7 @@ def process_clip(
     from tools.skeleton_constraints import constrain_clip  # branch: bone-constraints
     from tools.hand_crops import annotate_clip  # branch: hands
     from tools.track_hygiene import clean_tracks
+    from tools.dancer_select import select_dancers
 
     _emit(on_progress, "loading", "Loading the motion model", 0.0)
     # A warm container (modal_app.Reconstructor) hands both in, loaded once;
@@ -244,7 +228,7 @@ def process_clip(
         if first_img is not None:
             frame_height, frame_width = first_img.shape[:2]
 
-    # ---- Pass 1: detection only -- who's in this clip, and is it too many? ----
+    # ---- Pass 1: detection only -- who's in this clip, and who is the dance? ----
     _emit(on_progress, "detecting", "Finding the dancers in the clip", 0.1)
     raw_detections = []  # for the "raw detector overlays visible" deliverable
     for i, frame_path in enumerate(frame_files):
@@ -265,29 +249,12 @@ def process_clip(
     dancer_ids, hygiene = clean_tracks(raw_detections, fps, min_frames=CONFIDENT_MIN_FRAMES)
     for d in hygiene:
         print(f"  track hygiene: {d}")
+    # Main dancers only, capped at dancer_select.MAX_MAIN: the rest are extras.
+    dancer_ids, extra_ids, selection = select_dancers(raw_detections, dancer_ids, fps, frame_width)
+    for d in selection:
+        print(f"  dancer selection: {d}")
     confident_track_ids = set(dancer_ids)
-    n_confident = len(confident_track_ids)
-    print(f"{n_confident} dancer(s) after track hygiene: {sorted(confident_track_ids)}")
-
-    if refusal_reason_for(n_confident) is not None:
-        message = (
-            f"This clip has {n_confident} dancers tracked confidently enough to "
-            f"reconstruct, more than the {MAX_DANCERS} we can currently handle in one "
-            "clip. Try a clip with fewer people, or trim to the part with the dancer "
-            "you want to learn from."
-        )
-        _emit(on_progress, "refused", message, None)
-        print(f"REFUSED: {message}")
-        return {
-            "refused": True,
-            "refusal_reason": "too_many_dancers",
-            "refusal_message": message,
-            "n_confident_dancers": n_confident,
-            "sample_times_s": np.array(sample_times_s, dtype=np.float64),
-            "raw_detections": raw_detections,
-            "frame_width": frame_width,
-            "frame_height": frame_height,
-        }
+    print(f"{len(dancer_ids)} main dancer(s): {dancer_ids}, {len(extra_ids)} extra(s)")
 
     # Pass 1's answer, handed out before the long pass starts, so the processing
     # screen can draw the detector's skeleton and say how many dancers it found.
@@ -297,6 +264,7 @@ def process_clip(
             "sample_times_s": sample_times_s,
             "raw_detections": raw_detections,
             "confident_track_ids": sorted(confident_track_ids),
+            "extra_track_ids": extra_ids,
             "frame_width": frame_width,
             "frame_height": frame_height,
         })
@@ -328,7 +296,7 @@ def process_clip(
         imgs = [cv2.imread(str(frame_files[i])) for i in group]
         if len(group) == 1:
             # Every confidently-tracked dancer of the frame, not just one
-            # (docs/PRD.md section 5, capped at MAX_DANCERS above), in one call:
+            # (docs/PRD.md section 5, capped at MAX_MAIN above), in one call:
             # SAM 3D Body runs per crop, so this is N crops in one batch, not N
             # calls. Cost is linear in N, not free -- measure per-clip cost/fps
             # here, don't assume it from the solo case.
@@ -442,6 +410,7 @@ def process_clip(
     return {
         "refused": False,
         "track_hygiene": hygiene,  # stitched/dropped decisions, for the performance record
+        "dancer_selection": selection,  # main/extra decisions, same record
         "bone_length_report": bone_report,
         "crop_report": crop_report,
         "sample_times_s": np.array(sample_times_s, dtype=np.float64),
@@ -504,19 +473,6 @@ def save_clip_result(result: dict, out_path: str) -> None:
     per-frame dict list -- pickled, but this stays inside numpy's own npz
     container so the export stage doesn't need to trust an arbitrary pickle
     file on its own)."""
-    if result.get("refused"):
-        np.savez_compressed(
-            out_path,
-            refused=True,
-            refusal_reason=result["refusal_reason"],
-            refusal_message=result["refusal_message"],
-            n_confident_dancers=result["n_confident_dancers"],
-            sample_times_s=result["sample_times_s"],
-            raw_detections=np.array(result["raw_detections"], dtype=object),
-            frame_width=result.get("frame_width", 0),
-            frame_height=result.get("frame_height", 0),
-        )
-        return
     np.savez_compressed(
         out_path,
         refused=False,

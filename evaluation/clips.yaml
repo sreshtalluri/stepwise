@@ -203,20 +203,35 @@ clips:
   # to learn from, per PersonResult now carrying a per-person animation ref.
   # Kept the same empty-URL slot rather than adding a new one, since this was
   # never sourced and the old "different roles" test case doesn't exist
-  # anymore -- what still needs refusing is too many confidently-tracked
-  # dancers to reasonably pick from (cap: 6, PRD §5 revised scope).
+  # anymore. Since 2026-11-28 (tools/dancer_select.py) this one is not refused
+  # either: the id is kept because fixtures reference it.
   - id: violator-crowd
     url: ""
     title: ""
     duration_s: null
-    tests: [multi-dancer, too-many-dancers]
+    tests: [multi-dancer, dancer-select]
     why: >
-      More than 6 confidently-tracked dancers in frame (e.g. a crowd shot or a
-      large group routine) -- past the point where "pick a dancer to learn
-      from" is a reasonable ask, and past the cap where per-dancer full SAM 3D
-      Body reconstruction cost stays linear/affordable. The pipeline must
-      refuse the clip before running reconstruction on any of them, not
-      silently truncate to 6 or reconstruct a subset.
+      More than 6 people moving in frame (a large class or group routine).
+      The pipeline must NOT refuse it: it reconstructs the 6 main dancers
+      (biggest, most present, moving, central) and lists the rest as extras
+      in {clip_id}.extras.json.gz and performance.json's dancer_selection.
+      Check the 6 are the front row, not whoever happens to be tracked longest.
+    rights: untested
+    notes: ""
+
+  - id: stress-audience
+    url: ""
+    title: ""
+    duration_s: null
+    tests: [multi-dancer, dancer-select]
+    why: >
+      One or two dancers in front of a visible audience (a showcase, a battle
+      circle, a street show), static camera. Only the dancers may be
+      reconstructed; every spectator is an extra. Measured on clips that cannot
+      go in here (downloaded for private testing only, 2026-11-28): a battle,
+      35 lasting bodies -> the 2 battlers; a street show, 25 -> 3. What to
+      source: a clip we have rights to, ideally one where a dancer stands still
+      waiting a turn (the weakest case: motion just under the stillness floor).
     rights: untested
     notes: ""
 

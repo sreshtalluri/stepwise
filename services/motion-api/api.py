@@ -73,6 +73,7 @@ import modal
 from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 import analytics
 import fingerprint
@@ -92,7 +93,11 @@ from motion_contract import validate_job_status, validate_motion_result  # noqa:
 from grounding import camera_intrinsics_from_clip, solve_grounding_for_clip  # noqa: E402 -- same dir, pure numpy
 
 APP_NAME = "stepwise-motion"
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # generous; PRD's real limit is 60s of video, not a byte count
+# Cloudflare refuses request bodies over 100 MB at the edge (Free/Pro plans)
+# with its own error page, so anything larger never reaches us. Same number
+# here, so a direct caller gets the same answer as the Worker path. PRD's real
+# limit is 60 s of video, not a byte count.
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 JOINT_HIERARCHY = motion_result.JOINT_HIERARCHY
 DANCER_FALLBACK_COLORS = motion_result.DANCER_FALLBACK_COLORS
 
@@ -117,7 +122,17 @@ async def _prewarm_gpu(request: Request, call_next):
     run_when_handed); _dispatch_run hands it over. A request that ends without
     a job (refused, deduped, failed) tells it to stop, so it scales down after
     Modal's idle window (~$0.03). Links only pre-warm with a valid invite code,
-    so a closed door costs nothing.
+    so a closed door costs nothing, and nothing pre-warms for an IP that is
+    already over its dispatch limit (or when the limits cannot be checked), so
+    a looping script cannot keep GPUs busy with uploads that will be refused.
+
+    ponytail: a dedupe hit still pre-warms -- the fingerprint needs the body,
+    which this runs before. It is released at once (~$0.03); skipping it would
+    mean reading the upload twice.
+
+    Every Modal/Postgres call here runs in the threadpool: they are blocking
+    client calls, and on the event loop one slow one stalls every request on
+    the container.
     """
     token = None
     if request.method == "POST" and (
@@ -125,10 +140,15 @@ async def _prewarm_gpu(request: Request, call_next):
             or (request.url.path == "/clips/link"
                 and ingest.invite_code_ok(request.headers.get("x-invite-code")))):
         try:
+            client = getattr(request, "client", None)
+            await run_in_threadpool(ratelimit.check, ratelimit.client_ip(
+                request.headers, client and client.host))
             token = uuid.uuid4().hex
-            call = _reconstructor().run_when_handed.spawn(token)
+            call = await run_in_threadpool(_reconstructor().run_when_handed.spawn, token)
             request.state.gpu_token = token
             request.state.gpu_call_id = getattr(call, "object_id", None)
+        except ratelimit.Limited:
+            token = None  # the endpoint refuses it properly; no GPU for it
         except Exception as e:  # noqa: BLE001 -- best-effort: dispatch spawns run() cold instead
             print(f"[prewarm] could not pre-warm a GPU container: {e}")
             token = None
@@ -136,11 +156,15 @@ async def _prewarm_gpu(request: Request, call_next):
         return await call_next(request)
     finally:
         if token and not getattr(request.state, "gpu_handed", False):
-            try:
-                if not _handoff().put(token, {"cancel": True}, skip_if_exists=True):
-                    _handoff().pop(token, None)  # it had already given up
-            except Exception as e:  # noqa: BLE001 -- it gives up by itself after HANDOFF_WAIT_S
-                print(f"[prewarm] could not release the pre-warmed container: {e}")
+            await run_in_threadpool(_release_prewarm, token)
+
+
+def _release_prewarm(token: str) -> None:
+    try:
+        if not _handoff().put(token, {"cancel": True}, skip_if_exists=True):
+            _handoff().pop(token, None)  # it had already given up
+    except Exception as e:  # noqa: BLE001 -- it gives up by itself after HANDOFF_WAIT_S
+        print(f"[prewarm] could not release the pre-warmed container: {e}")
 
 
 def _handoff():
@@ -416,7 +440,7 @@ def _created(http: Request, fp: dict, source: str, clip_id: str, job_id: str,
 
 
 def _too_many(e: ratelimit.Limited) -> HTTPException:
-    return HTTPException(429, headers={"Retry-After": str(e.retry_after)}, detail={"error": {
+    return HTTPException(e.status, headers={"Retry-After": str(e.retry_after)}, detail={"error": {
         "code": e.code, "message": e.message, "retryable": True}})
 
 
@@ -461,7 +485,7 @@ def _store_and_dispatch(tmp_path: str, clip_id: str, fp: dict, http: Request,
     entry = dict(fp, clip_id=clip_id, job_id=job_id, created_at=time.time())
     if source_key:
         entry["source_key"] = source_key
-    retention.write_index(results_volume, retention.read_index(results_volume) + [entry])
+    retention.update_index(results_volume, lambda entries: entries + [entry])
 
     # The race, handled rather than assumed away. Two people pasting the same
     # link at the same moment both get this far, because the index entry that
@@ -509,16 +533,22 @@ def _store_and_dispatch(tmp_path: str, clip_id: str, fp: dict, http: Request,
 
 @app.post("/clips", response_model=DispatchResponse)
 async def upload_clip(http: Request, file: UploadFile = File(...)) -> DispatchResponse:
+    # async only for the body read; everything after it (ffmpeg, Volume, R2,
+    # Postgres, Modal) is blocking and runs in the threadpool, so one upload
+    # being fingerprinted cannot freeze every poll on this container.
     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
         total = 0
         while chunk := await file.read(1024 * 1024):
             total += len(chunk)
             if total > MAX_UPLOAD_BYTES:
                 os.unlink(tmp.name)
-                raise HTTPException(413, "Clip is too large.")
+                raise HTTPException(413, "Clip is too large.")  # apps/web maps any 413 to its own copy
             tmp.write(chunk)
         tmp_path = tmp.name
+    return await run_in_threadpool(_ingest_upload, tmp_path, http)
 
+
+def _ingest_upload(tmp_path: str, http: Request) -> DispatchResponse:
     try:
         fp = fingerprint.fingerprint(tmp_path)
         if not fp["frames"]:
@@ -701,14 +731,14 @@ def ingest_clip_link(request: LinkRequest, http: Request,
 
 def _stamp_source_key(clip_id: str, key: str) -> None:
     """Record that `key` resolves to an existing lesson. Best-effort."""
-    entries = retention.read_index(results_volume)
-    changed = False
-    for entry in entries:
-        if entry.get("clip_id") == clip_id and entry.get("source_key") != key:
-            entry["source_key"] = key
-            changed = True
-    if changed:
-        retention.write_index(results_volume, entries)
+    def stamp(entries):
+        changed = False
+        for entry in entries:
+            if entry.get("clip_id") == clip_id and entry.get("source_key") != key:
+                entry["source_key"] = key
+                changed = True
+        return entries if changed else None
+    retention.update_index(results_volume, stamp)
 
 
 def _stamp_credit(job_id: str, credit: dict) -> None:
@@ -974,8 +1004,8 @@ def get_job_status(job_id: str) -> dict:
 # ---------------------------------------------------------------------------
 # POST /jobs/{job_id}/retry -- spec item 5: retryable is decided here, not
 # auto-retried. A genuine pipeline/export crash (retryable=true) gets a
-# manual retry button in the UI that calls this; "too_many_dancers"
-# (retryable=false) has nothing this endpoint can do about it -- refused.
+# manual retry button in the UI that calls this; a retryable=false error
+# has nothing this endpoint can do about it -- refused.
 # Deliberately NOT automatic: auto-retrying a crash means silently spending
 # GPU time on the same crash again with no backoff/circuit-breaker, which is
 # out of scope to build correctly right now (see report).
@@ -1294,6 +1324,26 @@ def get_job_detections(job_id: str) -> Response:
     return Response(content=body, media_type="application/json")
 
 
+# R2 key -> monotonic time it was last seen to exist. Positive answers only, so
+# a GLB exported a moment ago is found at once. Deliberately NOT a cache of
+# the tombstone check below: assets are the lesson's actual bytes, and a
+# removal (or a quarantine whose move failed) must answer 410 on every replica
+# at once (docs/legal/abuse-report-runbook.md). A stale "exists" for a deleted
+# object only costs a 302 to an R2 404.
+_R2_SEEN: dict[str, float] = {}
+_R2_SEEN_S = 60.0
+
+
+def _r2_has(key: str) -> bool:
+    seen = _R2_SEEN.get(key)
+    if seen is not None and time.monotonic() - seen < _R2_SEEN_S:
+        return True
+    if storage.exists(key):
+        _R2_SEEN[key] = time.monotonic()
+        return True
+    return False
+
+
 @app.get("/assets/{asset_id:path}")
 def get_asset(asset_id: str) -> Response:
     clip_id = storage.clip_id_for_asset(asset_id)
@@ -1304,7 +1354,7 @@ def get_asset(asset_id: str) -> Response:
     if storage.enabled():
         key = storage.key_for_asset(asset_id)
         try:
-            if storage.exists(key):
+            if _r2_has(key):
                 # 302, not 301: the URL on the other end is a presigned one
                 # until a custom domain exists, and a permanently-cached
                 # redirect to something that expires in six hours is a bug
@@ -1871,8 +1921,10 @@ def owner_remove(job_id: str, request: OwnerRemovalRequest, http: Request) -> di
 @app.post("/events")
 async def post_events(http: Request, tasks: BackgroundTasks) -> dict:
     body = await http.body()
-    return {"accepted": analytics.ingest(body, http.headers, http.client and http.client.host,
-                                         defer=tasks.add_task)}
+    # analytics.ingest is blocking Postgres: off the event loop.
+    return {"accepted": await run_in_threadpool(
+        analytics.ingest, body, http.headers, http.client and http.client.host,
+        defer=tasks.add_task)}
 
 
 @app.get("/health")

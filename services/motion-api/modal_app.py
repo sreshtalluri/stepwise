@@ -280,7 +280,7 @@ cv_image = (
         "--no-build-isolation --no-deps",
     )
     # Last build step on purpose: a new layer here rebuilds nothing above it.
-    .pip_install("sentry-sdk>=2.35")
+    .pip_install("sentry-sdk>=2.35,<3")
     # The two things every cold start used to download (docs/research/
     # pipeline-latency.md #2), fetched once here instead, pinned, and put
     # exactly where the runtime code already looks first -- so no job ever
@@ -427,6 +427,11 @@ SAM3D_MHR = f"{WEIGHTS_DIR}/facebook__sam-3d-body-dinov3/assets/mhr_model.pt"
     # Scale to zero, Modal's default idle window (60 s). No standing GPU cost:
     # a warm container only exists because a job (or a pre-warm) just ran.
     min_containers=0,
+    # The spend ceiling in GPUs: at most 10 L40S at once (~$20/hour), the
+    # Modal Starter plan's GPU concurrency today. Explicit so a plan upgrade
+    # cannot silently multiply it; jobs past it queue (stages.started, the
+    # analytics queue-wait alert). Raise deliberately, with the global cap.
+    max_containers=10,
 )
 class Reconstructor:
     """The GPU stage, with its models loaded once per container instead of
@@ -522,8 +527,8 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     (services/motion-api/api.py writes it to the `stepwise-uploads` Volume) or
     an evaluation/clips.yaml clip (the `stepwise-eval` Volume, checked as a
     fallback so evaluation/*.py's existing calls are unaffected) -- through
-    RTMO+ByteTrack -> SAM3DBodyEstimator, every confidently-tracked dancer up
-    to the 6-dancer cap (docs/PRD.md section 5's revised multi-dancer MVP).
+    RTMO+ByteTrack -> SAM3DBodyEstimator, every main dancer, up to 6; everyone
+    else in frame is an extra (tools/dancer_select.py), never reconstructed.
 
     W8: emits job-status.schema.json-compliant progress documents to the
     results Volume as `{job_id}.job-status.json`, one write per real pipeline
@@ -543,6 +548,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     sidecar after the detection pass, so the processing screen can show real
     intermediate results instead of a spinner.
     """
+    import gzip
     import json
     import os
     import shutil
@@ -556,7 +562,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     sys.path.insert(0, "/app")
     import observability
     import retention
-    from milestones import build_detections, counts_milestone
+    from milestones import build_detections, build_extras, counts_milestone
 
     job_id = job_id or f"job_{clip_id}_{int(time.time())}"
     # Before every durable write: a removal raises retention.Removed here and
@@ -604,7 +610,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
         stage_at.setdefault("finishing" if progress == 0.95 else stage, time.time())
         if frames_done is not None:
             milestones["frames_done"], milestones["frames_total"] = frames_done, frames_total
-        write_status("refused" if stage == "refused" else "processing", message, progress)
+        write_status("processing", message, progress)
 
     def on_detections(d: dict) -> None:
         # Best-effort: a sidecar that fails to write costs the overlay, never the job.
@@ -615,6 +621,11 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
             with open(f"{RESULTS_DIR}/{clip_id}.detections.json", "w") as f:
                 json.dump(doc, f, separators=(",", ":"))
             milestones["dancers"] = len(d["confident_track_ids"])
+            if d["extra_track_ids"]:
+                doc = build_extras(d["sample_times_s"], d["raw_detections"], d["extra_track_ids"],
+                                   d["frame_width"], d["frame_height"])
+                with gzip.open(f"{RESULTS_DIR}/{clip_id}.extras.json.gz", "wt") as f:
+                    json.dump(doc, f, separators=(",", ":"))
         except Exception as e:  # noqa: BLE001
             print(f"[detections] {clip_id}: sidecar not written ({type(e).__name__}: {e})")
 
@@ -666,25 +677,6 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     wall_s = time.time() - t0
     stage_at["processed"] = time.time()
 
-    if result.get("refused"):
-        # job-status "state" has no dedicated refused value (job-status.schema.json
-        # only has queued/processing/succeeded/failed) -- a refusal IS a completed,
-        # non-retryable failure from the caller's point of view, not a crash.
-        write_status(
-            "failed", "",
-            None,
-            error={
-                "code": "too_many_dancers",
-                "message": result["refusal_message"],
-                "retryable": False,
-            },
-        )
-        print(f"REFUSED: {result['refusal_message']}")
-        return {
-            "refused": True,
-            "n_confident_dancers": result["n_confident_dancers"],
-        }
-
     out_path = f"{RESULTS_DIR}/{clip_id}.npz"
     guard()
     save_clip_result(result, out_path)
@@ -705,6 +697,9 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
         # why (tools/track_hygiene.py). Operator-only: motion_result.py passes
         # just the three numbers above into the MotionResult.
         "track_hygiene": result.get("track_hygiene", []),
+        # Who is a main dancer and who an extra, with the numbers behind it
+        # (tools/dancer_select.py). Operator-only, like track_hygiene.
+        "dancer_selection": result.get("dancer_selection", []),
         "stage_at": {k: round(v, 2) for k, v in stage_at.items()},
     }
     guard()
@@ -973,7 +968,7 @@ gltf_image = (
     .pip_install("jsonschema", "pydantic")
     # export_clip_gltf now writes the job's terminal status itself (run_clip no
     # longer waits on it), so its failures are reported from here. Own layer.
-    .pip_install("sentry-sdk>=2.35")
+    .pip_install("sentry-sdk>=2.35,<3")
     .add_local_file(OBSERVABILITY_PY, "/app/observability.py")
     # Mounted at container start, same pattern as cv_image's VENDOR_DIR --
     # editing region_mask.py doesn't force a rebuild of the layers above.
@@ -1056,9 +1051,10 @@ BEAT_DETECT_DIR = os.path.join(
 #
 # Beats come from Beat This! (docs/research/downbeat-models.md): CPU-only
 # torch from PyTorch's CPU index (~200 MB wheel; PyPI's Linux wheel drags in
-# GBs of CUDA this image never uses), and the final0 checkpoint (81 MB) baked
-# in at build time so no job ever fetches it from JKU's server. Import + load
-# is ~1 s once per container, then well under a second per clip.
+# GBs of CUDA this image never uses), and the final0 (81 MB) and small0 (8 MB,
+# a second downbeat opinion) checkpoints baked in at build time so no job ever
+# fetches them from JKU's server. Import + load is ~1 s once per container,
+# then ~1-2 s of CPU per 30 s clip.
 beat_image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("torch==2.14.0", "torchaudio==2.11.0", index_url="https://download.pytorch.org/whl/cpu")
@@ -1066,7 +1062,7 @@ beat_image = (
     # early on solo-02). propose_grid runs imageio-ffmpeg's pinned 7.x build.
     .pip_install("librosa>=0.10", "numpy>=1.26", "soundfile>=0.12", "imageio-ffmpeg==0.6.0",
                  "beat-this==1.1.0", "boto3")
-    .run_commands("python -c \"from beat_this.inference import load_model; load_model('final0')\"")
+    .run_commands("python -c \"from beat_this.inference import load_model; load_model('final0'); load_model('small0')\"")
     .add_local_dir(BEAT_DETECT_DIR, remote_path="/app/beat_detect")
     .add_local_file(os.path.join(os.path.dirname(__file__), "retention.py"), "/app/retention.py")
     .add_local_file(os.path.join(os.path.dirname(__file__), "storage.py"), "/app/storage.py")
@@ -1223,7 +1219,7 @@ sweeper_image = (
     modal.Image.debian_slim(python_version="3.12")
     # psycopg + analytics.py (and the two modules it imports): the 13-month
     # roll-up of analytics events runs in the same daily sweep.
-    .pip_install("boto3", "sentry-sdk>=2.35", "psycopg[binary]>=3.2")
+    .pip_install("boto3", "sentry-sdk>=2.35,<3", "psycopg[binary]>=3.2")
     .add_local_file(os.path.join(os.path.dirname(__file__), "retention.py"),
                     "/app/retention.py")
     .add_local_file(os.path.join(os.path.dirname(__file__), "analytics.py"), "/app/analytics.py")
@@ -2335,7 +2331,7 @@ api_image = (
     # and should not be paid speculatively -- only if a real user complains
     # (infrastructure.md §2, "honest costs of this choice").
     min_containers=0,
-    # One upload can be 200 MB and one job poll is a single Volume read, so the
+    # One upload can be 100 MB and one job poll is a single Volume read, so the
     # ceiling here is memory, not CPU. 100 is Modal's documented practical
     # maximum per container and leaves the workspace's 200 req/s limit as the
     # real bound.
