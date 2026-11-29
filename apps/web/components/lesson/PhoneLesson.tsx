@@ -39,6 +39,10 @@ export default function PhoneLesson({ l }: { l: Lesson }) {
   const [auto, setAuto] = useState(true);
   const [countIn, setCountIn] = useState<number | null>(null);
   const [hint, setHint] = useState(true);
+  // Started from the Play button, not a tap on the stage: the hint has done its job too.
+  useEffect(() => {
+    if (l.playing) setHint(false);
+  }, [l.playing]);
   const { flash, show } = useFlash();
   useWakeLock(prop);
 
@@ -215,8 +219,9 @@ export default function PhoneLesson({ l }: { l: Lesson }) {
         l={l}
         more={
           <>
-            <button type="button" className="ls-pill ls-more-btn" popoverTarget="ls-more-ph" aria-label={copy.transport.more}>
-              <Icon name="dots" size={18} />
+            {/* Named, not a bare dots icon: the click's settings beside it are one. */}
+            <button type="button" className="ls-pill ls-more-btn" popoverTarget="ls-more-ph">
+              {copy.transport.more}
             </button>
             <div id="ls-more-ph" popover="auto" className="ls-panel">
               <MoreContent
@@ -225,6 +230,10 @@ export default function PhoneLesson({ l }: { l: Lesson }) {
                   <div className="ls-group-row">
                     <button type="button" className="ls-chip ls-strong ls-accent" onClick={enterProp}>
                       {copy.phone.prop}
+                    </button>
+                    {/* The view bar scrolls off the screen's edge at 390 px, Mirror with it. */}
+                    <button type="button" className="ls-chip" aria-pressed={l.mirrored} onClick={() => l.setMirrored((v) => !v)}>
+                      {copy.views.mirror}
                     </button>
                   </div>
                 }

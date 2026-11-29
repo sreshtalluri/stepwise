@@ -18,6 +18,7 @@ import {
   regionVisibility,
   absentNotes,
   drawFrom,
+  onAccent,
   defaultPersonIndex,
   scoreDancers,
   dancerColor,
@@ -610,4 +611,10 @@ test("drawFrom: a first sample out of frame holds the next one; a dancer who wal
   };
   assert.equal(drawFrom(blank(good, 1), 0), good.sample_times_s[1]); // every real lesson so far
   assert.equal(drawFrom(blank(good, 60), 0), good.sample_times_s[0]); // enters at 4 s: absent until then
+});
+
+test("onAccent: the text on every dancer swatch reads at 4.5:1 or better", () => {
+  assert.equal(onAccent("#1E7A6F"), "#fff"); // the teal: dark text was 3.4:1
+  assert.equal(onAccent("#F2891D"), "#000"); // the brand orange
+  assert.equal(onAccent("#3F51B5"), "#fff");
 });

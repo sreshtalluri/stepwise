@@ -10,6 +10,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import Stage3D from "../Stage3D";
 import {
   containFit,
+  onAccent,
   cropRegions,
   sampleIndexAt,
   sourceAspect,
@@ -69,7 +70,7 @@ export const accentOf = (l: Lesson) => accentForPerson(l.doc, l.selected);
 /** The lesson root's class and CSS variables: the accent, and the source frame's aspect for the layout. */
 export const rootProps = (l: Lesson, className: string) => ({
   className: `ls ${className}${l.wide ? " ls-wide" : ""}`,
-  style: { ["--accent" as string]: accentOf(l), ["--ar" as string]: l.aspect },
+  style: { ["--accent" as string]: accentOf(l), ["--on-accent" as string]: onAccent(accentOf(l)), ["--ar" as string]: l.aspect },
 });
 
 // ------------------------------------------------------------------ icons
@@ -1073,7 +1074,7 @@ export function DancerPicker({ l, shots }: { l: Lesson; shots: DancerShots }) {
         <button
           type="button"
           className="ls-btn ls-accent ls-start"
-          style={{ ["--accent" as string]: accentForPerson(doc, choice) }}
+          style={{ ["--accent" as string]: accentForPerson(doc, choice), ["--on-accent" as string]: onAccent(accentForPerson(doc, choice)) }}
           onClick={() => {
             l.chooseDancer(choice);
             l.setPickerOpen(false);

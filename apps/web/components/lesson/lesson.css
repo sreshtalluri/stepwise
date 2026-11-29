@@ -102,7 +102,7 @@
 .ls-accent,
 .ls-accent:hover {
   background: var(--accent);
-  color: var(--stage);
+  color: var(--on-accent, var(--stage));
 }
 
 /* Segmented pills. The state is in aria-pressed, and weight carries it too. */
@@ -242,7 +242,7 @@
 }
 .ls-peek-cue[data-lifted="1"] {
   background: var(--accent);
-  color: var(--stage);
+  color: var(--on-accent, var(--stage));
 }
 .ls-peek-off {
   position: absolute;
@@ -271,7 +271,7 @@
   padding: 0 0 4px;
   font: 700 clamp(1.25rem, 2.4vw, 1.75rem) / 1 var(--font-display);
   letter-spacing: -0.02em;
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   border-bottom: 2px solid var(--line);
 }
 .ls-count.ls-on {
@@ -475,9 +475,9 @@
 }
 .ls-ph-counts .ls-count {
   min-height: 52px;
-  color: rgb(232 225 216 / 0.7);
+  color: var(--on-stage-muted);
   border-bottom-color: rgb(232 225 216 / 0.25);
-  text-shadow: 0 2px 10px rgb(0 0 0 / 0.5);
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.8);
   font-size: 1.375rem;
 }
 .ls-ph-counts .ls-count.ls-on {
@@ -928,7 +928,7 @@ a.ls-chip {
 }
 .ls-chip.ls-accent {
   background: var(--accent);
-  color: var(--stage);
+  color: var(--on-accent, var(--stage));
 }
 .ls-group-label small {
   font-weight: 400;
@@ -1020,7 +1020,7 @@ a.ls-chip {
 }
 .ls-vbtn {
   flex: none;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 14px;
   border-radius: 10px;
   font-size: 0.9375rem;
@@ -1034,7 +1034,7 @@ a.ls-chip {
 }
 .ls-vbtn[aria-pressed="true"] {
   background: var(--accent);
-  color: var(--stage);
+  color: var(--on-accent, var(--stage));
   font-weight: 600;
 }
 .ls-vsep {
@@ -1170,11 +1170,19 @@ a.ls-chip {
 .ls-ph-counts .ls-counts {
   pointer-events: auto;
 }
+/* Over the video the counts sit on a plate of the stage colour, so a white floor
+   or a white shirt behind them cannot swallow them. */
+.ls-stage-counts .ls-counts,
+.ls-ph-counts .ls-counts {
+  padding: 0 6px;
+  border-radius: 12px;
+  background: var(--glass);
+}
 .ls-stage-counts .ls-count,
 .ls-ph-counts .ls-count {
-  color: rgb(232 225 216 / 0.7);
+  color: var(--on-stage-muted);
   border-bottom-color: rgb(232 225 216 / 0.25);
-  text-shadow: 0 2px 10px rgb(0 0 0 / 0.5);
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.8);
 }
 .ls-stage-counts .ls-count.ls-on,
 .ls-ph-counts .ls-count.ls-on {
@@ -1193,9 +1201,12 @@ a.ls-chip {
   width: min(520px, calc(100% - 32px));
   transform: translateX(-50%);
 }
+.ls-desk .ls-panels:not([data-n="1"]) .ls-counts {
+  background: none; /* on the paper, not the video */
+}
 .ls-desk .ls-panels:not([data-n="1"]) .ls-count {
   min-height: 60px;
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   border-bottom-color: var(--line);
   text-shadow: none;
 }
@@ -1425,7 +1436,16 @@ a.ls-chip {
   }
   .ls-vbtn {
     padding: 0 11px;
-    min-height: 40px;
+    min-height: 44px;
+  }
+  /* The bar runs past the screen's edge (Top, Hands, Feet): its last 24 px fade, so it
+     reads as one that scrolls. */
+  .ls-vbar {
+    mask-image: linear-gradient(to left, transparent, #000 24px);
+  }
+  .ls-looplen .ls-seg button {
+    min-height: 44px;
+    min-width: 44px;
   }
   .ls-panels {
     padding: 0;
@@ -1453,10 +1473,11 @@ a.ls-chip {
   }
   .ls-pill {
     padding: 0 9px;
-    min-height: 40px;
+    min-height: 44px;
   }
   .ls-pill-more {
     padding: 0 6px;
+    min-width: 32px;
   }
   .ls-next,
   .ls-legal {

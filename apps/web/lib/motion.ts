@@ -202,6 +202,18 @@ export function absentNotes(vis: Map<string, Visibility>): string[] {
 
 /* ------------------------------------------------------------------- dancers */
 
+/**
+ * Text on an accent background: black or white, whichever has the higher WCAG
+ * contrast. The accent is sampled per clip, so no one text colour reads on all of
+ * them (dark text on the teal swatch was 3.4:1); one of the two is always over 4.5:1.
+ */
+export function onAccent(hex: string): "#000" | "#fff" {
+  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const n = parseInt(hex.replace("#", "").slice(0, 6), 16);
+  const L = 0.2126 * lin((n >> 16) / 255) + 0.7152 * lin(((n >> 8) & 255) / 255) + 0.0722 * lin((n & 255) / 255);
+  return (L + 0.05) / 0.05 >= 1.05 / (L + 0.05) ? "#000" : "#fff";
+}
+
 /** DESIGN.md §3 — differ in both hue and lightness, so they survive CVD and sunlight. */
 export const DANCER_COLORS = ["#F2891D", "#1E7A6F", "#C2417E", "#3F51B5"];
 
