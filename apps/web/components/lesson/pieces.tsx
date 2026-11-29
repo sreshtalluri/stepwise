@@ -112,6 +112,9 @@ const Stage = memo(Stage3D);
  * the camera's is an estimate (DESIGN.md §7h), so it says "SIDE · est.".
  */
 export function AnglePane({ l, angle, focus }: { l: Lesson; angle: ViewId; focus?: boolean }) {
+  // Dragged round, it is no longer the preset it is named after. A new angle starts fresh.
+  const [orbited, setOrbited] = useState(false);
+  useEffect(() => setOrbited(false), [angle]);
   return (
     <div className="ls-pane">
       <Stage
@@ -124,9 +127,10 @@ export function AnglePane({ l, angle, focus }: { l: Lesson; angle: ViewId; focus
         focusRef={focus ? l.focusRef : undefined}
         glbUrls={l.glbUrls}
         showEveryone={l.showEveryone}
+        onOrbit={setOrbited}
       />
-      <span className="ls-tag ls-corner" title={viewLabel(angle, l.mirrored)}>
-        {angle}
+      <span className="ls-tag ls-corner" title={orbited ? copy.views.orbitedHint : viewLabel(angle, l.mirrored)}>
+        {orbited ? copy.views.orbited : angle}
         {l.mirrored && ` · ${copy.views.mirrored}`} · {copy.views.est}
       </span>
     </div>

@@ -764,6 +764,8 @@ export interface Stage3DProps {
   onAbsent?: (notes: string[]) => void;
   /** DESIGN.md §10: double-tap returns to the camera view. */
   onResetView?: () => void;
+  /** True when the learner drags the view round, false when a double-tap puts it back. */
+  onOrbit?: (moved: boolean) => void;
   /**
    * One GLB URL per entry in `doc.persons`, already resolved by the caller — asset
    * ids in the contract are deliberately not URLs. Keyed by PERSON, which the
@@ -791,6 +793,7 @@ export default function Stage3D({
   focusRef: externalFocusRef,
   onAbsent,
   onResetView,
+  onOrbit,
   glbUrls,
   overlay = false,
   showEveryone = false,
@@ -811,6 +814,7 @@ export default function Stage3D({
       camera={{ fov: 34, position: [0, 1.4, 3.2] }}
       onDoubleClick={() => {
         onResetView?.();
+        onOrbit?.(false);
         setResetKey((k) => k + 1);
       }}
       gl={{ antialias: true, alpha: overlay }}
@@ -865,6 +869,7 @@ export default function Stage3D({
         maxPolarAngle={1.52}
         minDistance={0.4}
         maxDistance={9}
+        onStart={() => onOrbit?.(true)}
       />}
     </Canvas>
   );

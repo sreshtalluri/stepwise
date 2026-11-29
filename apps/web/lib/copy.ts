@@ -486,6 +486,9 @@ export const lesson = {
     bumped: (max: number, off: string) => `Up to ${max} views at once · ${off} off`,
     mirrored: "mirrored",
     est: "est.",
+    /** An angle the learner dragged round, in place of the preset's name until a double-tap. */
+    orbited: "your angle",
+    orbitedHint: "Double-tap to go back",
     dancer: "Dancer",
   },
 
