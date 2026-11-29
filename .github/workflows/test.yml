@@ -82,15 +82,18 @@ jobs:
           uv pip install pytest jsonschema pydantic
           cd packages/motion-contract/python && ../../../.venv/bin/python -m pytest -q
 
-      # Beat This!'s final0 weights (81 MB), for the one test that runs the real
-      # model. Every other beat-detect test replays recorded model output.
+      # Beat This!'s final0 (81 MB) and small0 (8 MB) weights, for the one test
+      # that runs the real model. Every other beat-detect test replays recorded
+      # model output.
       - name: beat-this checkpoint cache
         if: matrix.suite == 'beat-detect'
         id: beat-this-ckpt
         uses: actions/cache@v4
         with:
-          path: ~/.cache/torch/hub/checkpoints/beat_this-final0.ckpt
-          key: beat-this-1.1.0-final0
+          path: |
+            ~/.cache/torch/hub/checkpoints/beat_this-final0.ckpt
+            ~/.cache/torch/hub/checkpoints/beat_this-small0.ckpt
+          key: beat-this-1.1.0-final0-small0
 
       - name: beat-detect
         if: matrix.suite == 'beat-detect'
@@ -100,7 +103,7 @@ jobs:
           uv pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
           uv pip install pytest librosa numpy soundfile imageio-ffmpeg==0.6.0 beat-this==1.1.0
           if [ "${{ steps.beat-this-ckpt.outputs.cache-hit }}" != "true" ]; then
-            .venv/bin/python -c "from beat_this.inference import load_model; load_model('final0')"
+            .venv/bin/python -c "from beat_this.inference import load_model; load_model('final0'); load_model('small0')"
           fi
           cd packages/beat-detect/python && ../../../.venv/bin/python -m pytest -q -rs
 

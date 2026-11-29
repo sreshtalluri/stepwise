@@ -126,13 +126,36 @@ owner's 1. Two right picks also read low (solo-07, hoodie): the honest cost of
 "the evidence disagrees". The misses are xfail(strict) in the test, so a fix
 that gets them right fails the run until the marks come off.
 
+## Soft downbeats, robust grid, 4:3 (2026-11-28)
+
+The section above is history; this is what runs now.
+
+1. **Count 1** is the beat-of-the-bar where Beat This! `final0` and `small0`
+   (run on the same spectrogram) put the most downbeat probability, averaged
+   over both models. The kick rule overruled the model four times on the
+   labels and was right once, so it now only orders the alternates.
+   `count_one_confidence` = averaged probability on the pick minus the
+   runner-up's; below 0.5 the "weak guess" warning fires and the other
+   model's pick is the first alternate.
+2. **Grid.** `_fit_grid` drops beats more than a quarter count off the fit and
+   refits (job 614b: one spurious beat had every count ~75 ms off, p90; now 13).
+   Drift and splices (solo-07, tiktok-44s) still need per-beat times.
+3. **4:3.** When onset autocorrelation at 0.75 (or 4/3) of a count is within
+   10% of the chosen tempo's, `alternates` also carries `"4:3"` (or `"3:4"`).
+
+Labels: solo-07 is now the one known miss (final0 half a bar off, small0
+right; confidence 0.31, the label is the first alternate); mirror,
+mirror-cut-12s and tiktok-44s now hit. small0 adds ~0.5 s of CPU per 30 s
+clip (single thread). Which of an eight's two bars is count 1 is still not
+modelled; the lesson's "+4" button is the fix.
+
 ## Layout
 
 ```
 python/beat_detect/propose.py                 propose_grid(), ProposedGrid, TempoAlternate
 python/tests/test_propose.py                  unit tests on recorded/synthesized model output
 python/tests/test_count_one_labels.py        count 1 vs evaluation/labels/count_one.json (and a live scorer)
-python/tests/fixtures/beat-this-recorded.json Beat This! beats, downbeats and kick accents for the 10 labelled clips (no audio)
+python/tests/fixtures/beat-this-recorded.json Beat This! beats, downbeats, final0/small0 downbeat probabilities and kick accents for the 10 labelled clips (no audio)
 ```
 
 ## Running

@@ -542,7 +542,7 @@ def build_motion_result(job_id: str, clip_id: str, npz_bytes: bytes | None,
         "model_report": {
             "pipeline_git_sha": "808b53c",
             "models": [
-                *([{"name": "librosa.beat_track", "version": "librosa>=0.10", "license": "ISC",
+                *([{"name": "Beat This! (final0 + small0)", "version": "beat-this==1.1.0", "license": "MIT",
                     "license_flags": []}] if proposed_counts else []),
                 {"name": "rtmo-m", "version": "body7", "license": "Apache-2.0", "license_flags": []},
                 {"name": "bytetrack", "version": "upstream-main", "license": "MIT", "license_flags": []},
