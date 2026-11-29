@@ -343,10 +343,11 @@ def stop_and_sweep(uploads_volume, results_volume, clip_id: str, job_id: str | N
 #
 # ponytail: ONE json file, read-and-rewritten whole. At ~640 bytes an entry
 # that is 64 KB at 100 lessons and 64 MB at 100k, and two uploads landing at
-# the same moment can lose one entry. Both failure modes are benign in this
-# direction: a lost or stale entry means the next upload of that clip is
-# reconstructed again ($0.08), never that the wrong lesson is served -- every
-# candidate is re-verified against a live, succeeded job before it is used.
+# the same moment could lose one entry -- so every read-modify-write now goes
+# through update_index(), under a Postgres advisory lock when there is a
+# database. A lost entry was not only a missed dedupe: the index is how the
+# expiry sweep finds a lesson. Stale entries stay benign: every candidate is
+# re-verified against a live, succeeded job before it is used.
 # Upgrade path when it stops being cheap: one row per clip in any real
 # key-value store, keyed on sha256, scanned on the dHash prefix.
 
@@ -373,6 +374,44 @@ def write_index(results_volume, entries: list[dict]) -> None:
     write_json(results_volume, INDEX_PATH, {"entries": entries})
 
 
+_INDEX_LOCK_KEY = 0x5354_4958  # "STIX"; ratelimit holds "STEP"
+
+
+def update_index(results_volume, change) -> None:
+    """Read the index, `change(entries)` -> new entries (or None: no write),
+    write it back -- serialised across replicas by a Postgres advisory lock.
+
+    No database, or the lock cannot be taken (an outage): the write still
+    happens, unlocked, as before. A removal or an upload must never wait on
+    the database for the index's sake.
+    ponytail: one global lock held across two Volume round trips; fine at
+    tens of uploads a minute, a per-row store is the upgrade (see above).
+    """
+    def apply():
+        new = change(read_index(results_volume))
+        if new is not None:
+            write_index(results_volume, new)
+
+    import jobstore
+    if not jobstore.postgres_enabled():
+        return apply()
+    stage = "lock"
+    try:
+        with jobstore.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (_INDEX_LOCK_KEY,))
+            stage = "write"
+            apply()
+            stage = "done"
+    except Exception as e:  # noqa: BLE001
+        if stage == "write":
+            raise  # the Volume write itself failed: same as unlocked
+        if stage == "lock":
+            print(f"[index] no lock ({type(e).__name__}: {e}); writing unlocked")
+            apply()
+        # "done": the write landed, only the lock's commit failed -- the lock
+        # dies with the session either way.
+
+
 def remove_fingerprint(results_volume, clip_id: str) -> None:
     """Drop this clip's fingerprint so a later re-upload is not matched to a
     lesson that no longer exists.
@@ -385,12 +424,12 @@ def remove_fingerprint(results_volume, clip_id: str) -> None:
     consequence -- a re-upload is reconstructed afresh -- is recorded in
     docs/OPEN-DECISIONS.md D7.
     """
-    entries = read_index(results_volume)
-    kept = [e for e in entries if e.get("clip_id") != clip_id]
-    # Only when there is something to drop: a repeat sweep must not rewrite the
-    # whole index (and race a concurrent upload's entry) for nothing.
-    if len(kept) != len(entries):
-        write_index(results_volume, kept)
+    def drop(entries):
+        kept = [e for e in entries if e.get("clip_id") != clip_id]
+        # Only when there is something to drop: a repeat sweep must not
+        # rewrite the whole index for nothing.
+        return kept if len(kept) != len(entries) else None
+    update_index(results_volume, drop)
 
 
 # --- last access ------------------------------------------------------------

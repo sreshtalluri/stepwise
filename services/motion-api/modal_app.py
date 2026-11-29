@@ -427,6 +427,11 @@ SAM3D_MHR = f"{WEIGHTS_DIR}/facebook__sam-3d-body-dinov3/assets/mhr_model.pt"
     # Scale to zero, Modal's default idle window (60 s). No standing GPU cost:
     # a warm container only exists because a job (or a pre-warm) just ran.
     min_containers=0,
+    # The spend ceiling in GPUs: at most 10 L40S at once (~$20/hour), the
+    # Modal Starter plan's GPU concurrency today. Explicit so a plan upgrade
+    # cannot silently multiply it; jobs past it queue (stages.started, the
+    # analytics queue-wait alert). Raise deliberately, with the global cap.
+    max_containers=10,
 )
 class Reconstructor:
     """The GPU stage, with its models loaded once per container instead of
@@ -2336,7 +2341,7 @@ api_image = (
     # and should not be paid speculatively -- only if a real user complains
     # (infrastructure.md §2, "honest costs of this choice").
     min_containers=0,
-    # One upload can be 200 MB and one job poll is a single Volume read, so the
+    # One upload can be 100 MB and one job poll is a single Volume read, so the
     # ceiling here is memory, not CPU. 100 is Modal's documented practical
     # maximum per container and leaves the workspace's 200 req/s limit as the
     # real bound.

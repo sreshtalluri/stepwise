@@ -203,3 +203,68 @@ def test_check_refuses_like_charge_but_records_nothing(store, db, monkeypatch):
     with pytest.raises(ratelimit.Limited):
         ratelimit.check("9.9.9.9")
     assert _dispatches(db) == 1
+
+
+def test_db_outage_refuses_dispatch_with_503_but_lets_removals_through(monkeypatch):
+    """The global cap is the spend guard, so a dispatch that cannot be counted
+    is refused (503, retryable) and Sentry hears once a day; a removal that
+    cannot be counted still goes through."""
+    monkeypatch.setenv("STEPWISE_JOB_BACKEND", "postgres")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+
+    def down():
+        raise OSError("neon is down")
+    monkeypatch.setattr(ratelimit.jobstore, "connection", down)
+    monkeypatch.setattr(ratelimit, "_SENT", {})
+    sent = []
+    import observability
+    monkeypatch.setattr(observability, "message", lambda text, *a, **k: sent.append(text))
+
+    for call in (lambda: ratelimit.charge("203.0.113.7", "job_a", "a"),
+                 lambda: ratelimit.check("203.0.113.7")):
+        with pytest.raises(ratelimit.Limited) as e:
+            call()
+        assert e.value.status == 503 and e.value.code == "limits_unavailable"
+    assert len(sent) == 1, "once a day, not once a request"
+    ratelimit.charge_removal("203.0.113.7", "a", "other")  # fail-open: no raise
+
+
+@needs_pg
+def test_defaults_let_a_shared_network_through_and_say_network(store, db, monkeypatch):
+    for k in ("STEPWISE_LIMIT_IP_HOUR", "STEPWISE_LIMIT_IP_DAY", "STEPWISE_LIMIT_GLOBAL_DAY"):
+        monkeypatch.delenv(k, raising=False)
+    for i in range(20):  # a studio behind one NAT
+        ratelimit.charge("203.0.113.7", f"job_{i}", str(i))
+    with pytest.raises(ratelimit.Limited) as e:
+        ratelimit.charge("203.0.113.7", "job_x", "x")
+    assert "this network" in e.value.message and "You have" not in e.value.message
+
+
+@needs_pg
+def test_global_cap_tells_sentry_once_a_day(store, db, monkeypatch):
+    monkeypatch.setenv("STEPWISE_LIMIT_GLOBAL_DAY", "0")
+    monkeypatch.setattr(ratelimit, "_SENT", {})
+    sent = []
+    import observability
+    monkeypatch.setattr(observability, "message", lambda text, *a, **k: sent.append(text))
+    for _ in range(3):
+        with pytest.raises(ratelimit.Limited):
+            ratelimit.charge("203.0.113.7", "job_a", "a")
+    assert sent == ["Global daily dispatch cap reached"]
+
+
+def test_prewarm_skips_the_gpu_for_a_refused_ip(api, monkeypatch):  # noqa: F811
+    """No GPU container for an upload the limits will refuse: the check runs
+    before the spawn."""
+    import types
+
+    def over(ip):
+        raise ratelimit.Limited("too_many_lessons", "no", 60)
+    monkeypatch.setattr(ratelimit, "check", over)
+    req = types.SimpleNamespace(method="POST", url=types.SimpleNamespace(path="/clips"),
+                                headers={}, client=None, state=types.SimpleNamespace())
+
+    async def call_next(_):
+        return "response"
+    assert asyncio.run(api._prewarm_gpu(req, call_next)) == "response"
+    assert api._prewarmed == [] and not hasattr(req.state, "gpu_token")

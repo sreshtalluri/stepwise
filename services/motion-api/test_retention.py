@@ -238,6 +238,26 @@ def test_removed_lesson_is_410_not_404_and_assets_are_gone(api):
         assert e.value.status_code == 410, f"expected 410 Gone, got {e.value.status_code}"
 
 
+def test_asset_r2_lookup_is_cached_but_removal_is_still_instant(api, monkeypatch):
+    """storage.exists is remembered (one R2 HEAD per asset per minute); the
+    tombstone check is not, so a removal 410s the very next request."""
+    from fastapi import HTTPException
+    _seed_lesson(api, "abc", "job_abc")
+    heads = []
+    monkeypatch.setattr(api.storage, "enabled", lambda: True)
+    monkeypatch.setattr(api.storage, "exists", lambda key: heads.append(key) or True)
+    monkeypatch.setattr(api.storage, "url_for", lambda key: f"https://r2.example/{key}")
+    monkeypatch.setattr(api.retention, "_delete_r2_objects", lambda *a: [])
+    api._R2_SEEN.clear()
+    for _ in range(3):
+        assert api.get_asset("abc_track1.glb").status_code == 302
+    assert len(heads) == 1
+    api.remove_lesson("abc", _removal(api), NO_REQUEST)
+    with pytest.raises(HTTPException) as e:
+        api.get_asset("abc_track1.glb")
+    assert e.value.status_code == 410
+
+
 def test_removal_is_idempotent(api):
     _seed_lesson(api, "abc", "job_abc")
     api.remove_lesson("abc", _removal(api), NO_REQUEST)

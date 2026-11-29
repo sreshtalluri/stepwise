@@ -108,8 +108,11 @@ def connection():
     global _pool
     if _pool is None:
         from psycopg_pool import ConnectionPool
+        # timeout: how long a caller waits for a connection. psycopg_pool's
+        # default is 30 s, which in a Neon outage made every poll hang 30 s
+        # before its fallback ran; 10 s still rides out a cold Neon start.
         _pool = ConnectionPool(os.environ["DATABASE_URL"], min_size=0, max_size=4,
-                               open=True, kwargs={"autocommit": True})
+                               open=True, timeout=10, kwargs={"autocommit": True})
     return _pool.connection()
 
 
@@ -170,7 +173,16 @@ def read_status(volume, job_id: str, clip_id_for) -> Optional[dict]:
     if not postgres_enabled():
         return retention.read_json(volume, f"/{job_id}.job-status.json")
 
-    row = _pg_read(job_id)
+    try:
+        row = _pg_read(job_id)
+    except Exception as e:  # noqa: BLE001
+        # Postgres unreachable: the worker still writes the Volume document
+        # (module docstring, migration step 3), so serve that rather than 500
+        # every poll. A job still only `queued` has no Volume document yet;
+        # None sends api.get_job_status to job-meta, which answers "queued".
+        print(f"[jobstore] postgres read failed for {job_id}, serving the Volume: "
+              f"{type(e).__name__}: {e}")
+        return retention.read_json(volume, f"/{job_id}.job-status.json")
     if row is not None and row["state"] in ("succeeded", "failed"):
         return row
     # Read-through. The worker is still writing the Volume during the migration

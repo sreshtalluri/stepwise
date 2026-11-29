@@ -197,6 +197,24 @@ def test_job_finished_times_the_job_to_the_workers_finish_not_the_next_poll(pg):
     assert props["stages"] == {"started": 12, "reconstructing": 40, "finished": 100}
 
 
+@needs_pg
+def test_a_long_gpu_queue_wait_warns_sentry_once(pg, monkeypatch):
+    import observability
+    sent = []
+    monkeypatch.setattr(observability, "message", lambda text, *a, **k: sent.append(k))
+    pg.execute("INSERT INTO events (name, job_id, occurred_at) VALUES ('dispatch', 'job_q', now() - interval '600 seconds')")
+    (d,) = pg.execute("SELECT extract(epoch FROM max(occurred_at)) FROM events WHERE job_id = 'job_q'").fetchone()
+    stage_at = {"started": float(d) + 150, "finished": float(d) + 300}
+    doc = {"job_id": "job_q", "state": "succeeded", "retry_count": 0}
+    analytics.record_finished(doc, "q", lambda: 1, lambda: stage_at)
+    analytics._FINISHED.clear()
+    analytics.record_finished(doc, "q", lambda: 1, lambda: stage_at)  # another replica: not again
+    assert [k["queue_wait_s"] for k in sent] == ["150"]
+    stage_at["started"] = float(d) + 12  # a normal wait
+    analytics.record_finished(dict(doc, job_id="job_q2"), "q", lambda: 1, lambda: stage_at)
+    assert len(sent) == 1
+
+
 def test_stage_seconds_are_whole_seconds_since_dispatch():
     assert analytics.stage_seconds({"started": 1010.4, "finished": 1100.6, "junk": "x"}, 1000.0) == {"started": 10, "finished": 101}
     assert analytics.stage_seconds({"started": 5.0}, None) == {}
