@@ -288,11 +288,12 @@ def size(key: str) -> Optional[int]:
         raise
 
 
-def upload_url(key: str, ttl_s: int) -> str:
-    """A presigned PUT for one object. It cannot cap the size (R2 has no POST
-    policy), so whoever takes the object in checks `size()` first."""
+def upload_url(key: str, n_bytes: int, ttl_s: int) -> str:
+    """A presigned PUT for one object of exactly `n_bytes`: Content-Length is
+    signed, and R2 answers 403 to a body of any other length (measured
+    2026-11-28: 20 and 5 bytes refused on a 10-byte URL, 10 accepted)."""
     return client().generate_presigned_url(
-        "put_object", Params={"Bucket": bucket(), "Key": key}, ExpiresIn=ttl_s)
+        "put_object", Params={"Bucket": bucket(), "Key": key, "ContentLength": n_bytes}, ExpiresIn=ttl_s)
 
 
 def delete(key: str) -> bool:

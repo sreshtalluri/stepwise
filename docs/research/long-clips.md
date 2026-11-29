@@ -64,7 +64,14 @@ every fixture, and the WebKit walk over every joint gave the same checksum
    error and the learner sees "The upload did not go through".
 2. **A lifecycle rule** deleting `incoming/` objects after 1 day: an upload
    that is never finalized (tab closed mid-way) is otherwise kept.
-3. Nothing else: with R2 not configured `POST /clips/direct` answers 404 and
+3. Nothing else. Abuse is bounded in code: `POST /clips/direct` takes the
+   file's byte count, refuses 0 or over 500 MB, and signs it into the PUT as
+   Content-Length (R2 refuses any other length with 403: measured on the real
+   bucket, a 10-byte URL refused 20 and 5 bytes and took 10). Minting a URL is
+   charged as a dispatch (the same 20/hour, 50/day per IP and 200/day global
+   caps), and finalize does not charge again, so a loop of mints parks at most
+   50 × 500 MB per network per day, reaped by the lifecycle rule.
+   With R2 not configured `POST /clips/direct` answers 404 and
    the web keeps the 100 MB limit. Files up to 100 MB use the old path either
    way; switching them over too is one condition in `lib/submit.ts` once the
    CORS rule has been seen working on phones.

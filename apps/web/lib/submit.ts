@@ -142,8 +142,14 @@ export async function sendDirect(
   put: (body: Blob, url: string) => Promise<Response>,
   fetchImpl: typeof fetch = (u, i) => fetch(u, i),
 ): Promise<Response | { error: string; kind: Failure }> {
-  const start = await fetchImpl("/api/clips/direct", { method: "POST" });
+  // The exact byte count is signed into the PUT: R2 refuses a body of any other length.
+  const start = await fetchImpl("/api/clips/direct", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bytes: file.size }),
+  });
   if (start.status === 404) return { error: copy.errors.tooLarge, kind: "file" };
+  if (start.status === 413) return { error: copy.errors.tooLargeDirect, kind: "file" };
   if (!start.ok) return failureFrom(start, copy.errors.uploadFailed);
   const { clip_id, upload_url, max_bytes } = (await start.json()) as { clip_id: string; upload_url: string; max_bytes: number };
   if (file.size > max_bytes) return { error: copy.errors.tooLargeDirect, kind: "file" };

@@ -32,7 +32,7 @@ def r2(api, monkeypatch, tmp_path):  # noqa: F811
         delete_object=lambda Bucket, Key: objects.pop(Key, None),
         download_file=lambda bucket, key, path: open(path, "wb").write(objects[key]),
         upload_file=lambda path, bucket, key, ExtraArgs=None: objects.__setitem__(key, open(path, "rb").read()),
-        generate_presigned_url=lambda op, Params, ExpiresIn: f"https://r2.example/{Params['Key']}?put",
+        generate_presigned_url=lambda op, Params, ExpiresIn: f"https://r2.example/{Params['Key']}?len={Params['ContentLength']}",
     )
     monkeypatch.setattr(api.storage, "enabled", lambda: True)
     monkeypatch.setattr(api.storage, "client", lambda: fake)
@@ -51,9 +51,10 @@ def _clip(tmp_path, seconds: float) -> bytes:
 
 
 def _put(api, r2, data: bytes) -> str:  # noqa: F811
-    """What the browser does: ask for a URL, PUT the bytes there."""
-    d = api.start_direct_upload(NO_REQUEST)
+    """What the browser does: ask for a URL for its byte count, PUT the bytes there."""
+    d = api.start_direct_upload(api.DirectUploadRequest(bytes=len(data)), NO_REQUEST)
     assert d.upload_url.startswith("https://r2.example/incoming/") and d.max_bytes == api.MAX_DIRECT_UPLOAD_BYTES
+    assert d.upload_url.endswith(f"?len={len(data)}"), "the length must be signed into the URL"
     r2[f"incoming/{d.clip_id}.mp4"] = data
     return d.clip_id
 
@@ -85,12 +86,40 @@ def test_ffprobe_refuses_before_any_gpu_and_the_upload_is_not_kept(api, r2, tmp_
     assert api._spawned == [] and api.uploads_volume.files == {} and r2 == {}
 
 
-def test_an_oversize_upload_is_refused_unread(api, r2, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("n, status", [(0, 422), (-1, 422), (5, 413)])
+def test_no_url_for_an_empty_or_oversize_file(api, r2, monkeypatch, n, status):  # noqa: F811
     monkeypatch.setattr(api, "MAX_DIRECT_UPLOAD_BYTES", 4)
+    charged = []
+    monkeypatch.setattr(api.ratelimit, "charge", lambda *a: charged.append(a))
+    with pytest.raises(HTTPException) as e:
+        api.start_direct_upload(api.DirectUploadRequest(bytes=n), NO_REQUEST)
+    assert e.value.status_code == status and charged == []
+
+
+def test_an_oversize_object_is_refused_unread(api, r2, monkeypatch):  # noqa: F811
     clip_id = _put(api, r2, b"12345")
+    monkeypatch.setattr(api, "MAX_DIRECT_UPLOAD_BYTES", 4)  # e.g. lowered since the URL was minted
     with pytest.raises(HTTPException) as e:
         api.finalize_direct_upload(api.FinalizeRequest(clip_id=clip_id), NO_REQUEST)
     assert e.value.status_code == 413 and r2 == {}
+
+
+def test_minting_a_url_is_the_charge_and_finalize_does_not_charge_again(api, r2, monkeypatch, tmp_path):  # noqa: F811
+    charged = []
+    monkeypatch.setattr(api.ratelimit, "charge", lambda ip, job_id, clip_id: charged.append(clip_id))
+    clip_id = _put(api, r2, _clip(tmp_path, 3))
+    assert charged == [clip_id]
+    api.finalize_direct_upload(api.FinalizeRequest(clip_id=clip_id), NO_REQUEST)
+    assert charged == [clip_id] and len(api._spawned) == 1
+
+
+def test_an_ip_over_its_limit_gets_no_url(api, r2, monkeypatch):  # noqa: F811
+    def limited(*a):
+        raise api.ratelimit.Limited("too_many_lessons", "Try again in about an hour.", 3600)
+    monkeypatch.setattr(api.ratelimit, "charge", limited)
+    with pytest.raises(HTTPException) as e:
+        api.start_direct_upload(api.DirectUploadRequest(bytes=10), NO_REQUEST)
+    assert e.value.status_code == 429 and r2 == {}
 
 
 def test_no_r2_no_direct_door_and_no_foreign_keys(api, r2, monkeypatch):  # noqa: F811
@@ -100,5 +129,5 @@ def test_no_r2_no_direct_door_and_no_foreign_keys(api, r2, monkeypatch):  # noqa
     assert e.value.status_code == 404 and "video/somebody-elses.mp4" in r2
     monkeypatch.setattr(api.storage, "enabled", lambda: False)
     with pytest.raises(HTTPException) as e:
-        api.start_direct_upload(NO_REQUEST)
+        api.start_direct_upload(api.DirectUploadRequest(bytes=10), NO_REQUEST)
     assert e.value.status_code == 404

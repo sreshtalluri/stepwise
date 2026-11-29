@@ -445,7 +445,8 @@ def _too_many(e: ratelimit.Limited) -> HTTPException:
 
 
 def _store_and_dispatch(tmp_path: str, clip_id: str, fp: dict, http: Request,
-                        source_key: str | None = None, credit: dict | None = None) -> DispatchResponse:
+                        source_key: str | None = None, credit: dict | None = None,
+                        charged: bool = False) -> DispatchResponse:
     """The single path from "we have the bytes" to "a job is running".
 
     Both front doors -- an uploaded file and a pasted link -- end here, so
@@ -457,7 +458,9 @@ def _store_and_dispatch(tmp_path: str, clip_id: str, fp: dict, http: Request,
     # Charged here and nowhere earlier: both dedupe layers have already said
     # "no existing lesson", so this request really will spend a GPU run. And
     # before any byte is stored, so a 429 leaves no half-made lesson behind.
-    _limited(http, charge_as=(job_id, clip_id))
+    # `charged`: a direct upload paid when its URL was minted (POST /clips/direct).
+    if not charged:
+        _limited(http, charge_as=(job_id, clip_id))
     _created(http, fp, "link" if source_key else "file", clip_id, job_id)
     with uploads_volume.batch_upload(force=True) as batch:
         batch.put_file(tmp_path, f"/{clip_id}.mp4")
@@ -549,7 +552,7 @@ async def upload_clip(http: Request, file: UploadFile = File(...)) -> DispatchRe
 
 
 def _ingest_upload(tmp_path: str, http: Request, clip_id: str | None = None,
-                   max_seconds: float | None = None) -> DispatchResponse:
+                   max_seconds: float | None = None, charged: bool = False) -> DispatchResponse:
     try:
         fp = fingerprint.fingerprint(tmp_path)
         if max_seconds is not None:
@@ -568,7 +571,7 @@ def _ingest_upload(tmp_path: str, http: Request, clip_id: str | None = None,
             return DispatchResponse(clip_id=existing["clip_id"],
                                     job_id=existing["job_id"], deduplicated=True)
 
-        return _store_and_dispatch(tmp_path, clip_id or uuid.uuid4().hex, fp, http)
+        return _store_and_dispatch(tmp_path, clip_id or uuid.uuid4().hex, fp, http, charged=charged)
     finally:
         os.unlink(tmp_path)
 
@@ -588,6 +591,10 @@ def _ingest_upload(tmp_path: str, http: Request, clip_id: str | None = None,
 MAX_DIRECT_UPLOAD_BYTES = 500 * 1024 * 1024
 DIRECT_UPLOAD_TTL_S = 3600
 _HEX32 = set("0123456789abcdef")
+
+
+class DirectUploadRequest(BaseModel):
+    bytes: int  # the file's exact size: signed into the PUT, so R2 takes no other
 
 
 class DirectUpload(BaseModel):
@@ -614,13 +621,27 @@ def _refuse_unreadable_or_long(fp: dict, max_seconds: float) -> None:
 
 
 @app.post("/clips/direct", response_model=DirectUpload)
-def start_direct_upload(http: Request) -> DirectUpload:
+def start_direct_upload(request: DirectUploadRequest, http: Request) -> DirectUpload:
+    """A presigned PUT for exactly `request.bytes` bytes (R2 refuses any other
+    length with 403, measured 2026-11-28), and a dispatch charged now, not at
+    finalize: the URL is what costs us storage, so minting one in a loop runs
+    into the same per-IP and global caps as starting lessons. An upload that
+    is never finalized keeps its charge (and the lifecycle rule reaps it); a
+    finalize that dedupes onto an existing lesson is not refunded.
+    ponytail: charged as a 'dispatch' so no new events name (and no analytics
+    view migration); job_finished's wall_s for these jobs then includes the
+    upload time."""
     if not storage.enabled():
         raise HTTPException(404, "Direct upload is not available.")
-    _limited(http)  # check only: told now, not after sending 300 MB
+    if request.bytes <= 0:
+        raise HTTPException(422, "That file is empty.")
+    if request.bytes > MAX_DIRECT_UPLOAD_BYTES:
+        raise HTTPException(413, "Clip is too large.")
     clip_id = uuid.uuid4().hex
+    _limited(http, charge_as=(f"job_{clip_id}", clip_id))
     return DirectUpload(clip_id=clip_id, max_bytes=MAX_DIRECT_UPLOAD_BYTES,
-                        upload_url=storage.upload_url(storage.incoming_key(clip_id), DIRECT_UPLOAD_TTL_S))
+                        upload_url=storage.upload_url(storage.incoming_key(clip_id), request.bytes,
+                                                      DIRECT_UPLOAD_TTL_S))
 
 
 @app.post("/clips/finalize", response_model=DispatchResponse)
@@ -646,7 +667,7 @@ def finalize_direct_upload(request: FinalizeRequest, http: Request) -> DispatchR
         raise
     finally:
         storage.delete(key)  # taken in or refused, it is not kept here
-    return _ingest_upload(tmp_path, http, clip_id=clip_id, max_seconds=ingest.MAX_CLIP_SECONDS)
+    return _ingest_upload(tmp_path, http, clip_id=clip_id, max_seconds=ingest.MAX_CLIP_SECONDS, charged=True)
 
 
 # ---------------------------------------------------------------------------

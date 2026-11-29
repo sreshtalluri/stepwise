@@ -27,6 +27,7 @@ test("a big file goes to R2, then finalize answers like POST /clips", async () =
   assert.ok(res instanceof Response && res.ok);
   assert.deepEqual(puts, ["https://r2.example/put"]);
   assert.deepEqual(asked.map((a) => a.url), ["/api/clips/direct", "/api/clips/finalize"]);
+  assert.equal(asked[0].body, JSON.stringify({ bytes: big.size }), "the size is what the PUT is signed for");
   assert.equal(asked[1].body, JSON.stringify({ clip_id: "c".repeat(32) }));
 });
 
@@ -37,6 +38,10 @@ test("no R2 (404): the 100 MB limit stands, and nothing is sent", async () => {
 });
 
 test("over the service's max, a 429, or a failed PUT never reach finalize", async () => {
+  const over = service({ "/api/clips/direct": () => new Response('{"detail":"Clip is too large."}', { status: 413 }) });
+  assert.deepEqual(await sendDirect(big, async () => assert.fail("must not upload"), over.f),
+    { error: copy.errors.tooLargeDirect, kind: "file" });
+
   const tiny = service({ "/api/clips/direct": () => json({ clip_id: "c", upload_url: "u", max_bytes: 8 }) });
   assert.deepEqual(await sendDirect(big, async () => assert.fail("must not upload"), tiny.f),
     { error: copy.errors.tooLargeDirect, kind: "file" });
