@@ -99,3 +99,40 @@ export function loadSyncOffsetMs(): number {
   }
 }
 export const saveSyncOffsetMs = (ms: number) => saveVol(SYNC_KEY, ms);
+
+/**
+ * The tap-along check (ClickTools `SoundCheck`): the learner taps with a dot that
+ * flashes on CHECK_BEATS beats, then with a click on as many. Whatever makes a tap
+ * late (reaction, the touchscreen, the display) is the same both times, so the
+ * difference is what the sound alone adds over what the browser reports: the
+ * Sound timing. The beats are slow enough to tell a 400 ms late tap from an early
+ * one on the next beat: a tap belongs to the beat it is between 0.4 gap before and
+ * 0.6 gap after.
+ */
+export const CHECK_BEATS = 8;
+export const CHECK_GAP_MS = 750;
+const MIN_TAPS = 4;
+
+/** Median ms the taps land after their beats (all on one clock); null under MIN_TAPS. */
+export function tapLagMs(beats: readonly number[], taps: readonly number[]): number | null {
+  const lags: number[] = [];
+  for (const t of taps) {
+    const b = beats.find((b) => t - b >= -0.4 * CHECK_GAP_MS && t - b < 0.6 * CHECK_GAP_MS);
+    if (b !== undefined) lags.push(t - b);
+  }
+  if (lags.length < MIN_TAPS) return null;
+  lags.sort((x, y) => x - y);
+  const m = lags.length >> 1;
+  return lags.length % 2 ? lags[m] : (lags[m - 1] + lags[m]) / 2;
+}
+
+/** Sound timing from the two rounds, in the slider's steps and range; null: try again. */
+export function soundTimingFrom(
+  flash: { beats: readonly number[]; taps: readonly number[] },
+  click: { beats: readonly number[]; taps: readonly number[] },
+): number | null {
+  const f = tapLagMs(flash.beats, flash.taps);
+  const c = tapLagMs(click.beats, click.taps);
+  if (f === null || c === null) return null;
+  return Math.min(SYNC_MAX_MS, Math.max(SYNC_MIN_MS, Math.round((c - f) / 10) * 10));
+}

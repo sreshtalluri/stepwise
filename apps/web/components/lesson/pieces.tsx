@@ -58,8 +58,9 @@ import {
 } from "../../lib/lessonEngine";
 import { lesson as copy, privacy } from "../../lib/copy";
 import { prefersReducedMotion } from "../../lib/reveal";
-import { SYNC_MAX_MS, SYNC_MIN_MS } from "../../lib/metronome";
-import { useCount, useFrameGrabs } from "./hooks";
+import { CHECK_BEATS, CHECK_GAP_MS, soundTimingFrom, SYNC_MAX_MS, SYNC_MIN_MS } from "../../lib/metronome";
+import { unlockAudio, useCount, useFrameGrabs } from "./hooks";
+import { heardPerfMs } from "./audioClock";
 import { CountNumeral } from "./CountNumeral";
 import type { Lesson, PanelId } from "../LessonViewer";
 import { StructureEditor, TempoButtons } from "../../../../packages/navigation/src/LessonNavigator";
@@ -1027,7 +1028,122 @@ export function ClickTools({ l }: { l: Lesson }) {
         <input type="range" min={SYNC_MIN_MS} max={SYNC_MAX_MS} step={10} value={l.syncOffsetMs} onChange={(e) => l.setSyncOffset(Number(e.target.value))} />
       </label>
       <span className="ls-hint">{copy.click.timingHint}</span>
+      <SoundCheck l={l} />
     </div>
+  );
+}
+
+/**
+ * "Check sound timing": tap with a flash, then with a click (lib/metronome.ts
+ * `soundTimingFrom`), and the Sound timing above is set from the difference. For the
+ * delay the browser does not report (AirPods on an iPhone, most speakers); what it
+ * does report is already allowed for (audioClock.ts ctxTimeAt).
+ * ponytail: one value per device, not per output: no browser names the output
+ * without a microphone permission. Key it by output if one ever does.
+ */
+function SoundCheck({ l }: { l: Lesson }) {
+  const [phase, setPhase] = useState<"idle" | "flash" | "click" | "done" | "again">("idle");
+  const dot = useRef<HTMLSpanElement>(null);
+  const [result, setResult] = useState(0);
+  const run = useRef<{ taps: number[]; stop: () => void } | null>(null);
+  useEffect(() => () => run.current?.stop(), []);
+
+  const start = () => {
+    const a = unlockAudio();
+    if (!a) return;
+    const { ctx } = a;
+    l.pause();
+    const flash = { beats: [] as number[], taps: [] as number[] };
+    const click = { beats: [] as number[], taps: [] as number[] };
+    const oscs: OscillatorNode[] = [];
+    let raf = 0;
+    let timer = 0;
+    const stop = () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+      oscs.forEach((o) => o.disconnect());
+      run.current = null;
+    };
+    run.current = { taps: flash.taps, stop };
+    const t0 = performance.now() + 1000;
+    setPhase("flash");
+    // Lit straight on the element, not through React, and each beat taken as the frame
+    // it was really lit on: a busy page (the 3D view) must not make the flash late
+    // where the video's own frames are not.
+    const frame = (now: number) => {
+      raf = requestAnimationFrame(frame);
+      if (flash.beats.length < CHECK_BEATS && now >= t0 + flash.beats.length * CHECK_GAP_MS - 8) flash.beats.push(now);
+      const last = flash.beats[flash.beats.length - 1];
+      dot.current?.classList.toggle("ls-on", last !== undefined && now - last < 120);
+    };
+    raf = requestAnimationFrame(frame);
+    timer = window.setTimeout(() => {
+      cancelAnimationFrame(raf);
+      dot.current?.classList.remove("ls-on");
+      const out = ctx.createGain();
+      out.gain.value = 0.6;
+      out.connect(ctx.destination);
+      const first = ctx.currentTime + 1;
+      for (let i = 0; i < CHECK_BEATS; i++) {
+        const when = first + (i * CHECK_GAP_MS) / 1000;
+        const osc = ctx.createOscillator();
+        const env = ctx.createGain();
+        osc.frequency.value = 1320;
+        env.gain.setValueAtTime(0, when);
+        env.gain.linearRampToValueAtTime(1, when + 0.002);
+        env.gain.exponentialRampToValueAtTime(0.001, when + 0.045);
+        osc.connect(env).connect(out);
+        osc.start(when);
+        osc.stop(when + 0.05);
+        oscs.push(osc);
+        click.beats.push(heardPerfMs(ctx, when));
+      }
+      run.current = { taps: click.taps, stop };
+      setPhase("click");
+      timer = window.setTimeout(() => {
+        run.current = null;
+        const ms = soundTimingFrom(flash, click);
+        if (ms === null) return setPhase("again");
+        l.setSyncOffset(ms);
+        setResult(ms);
+        setPhase("done");
+      }, 1000 + CHECK_BEATS * CHECK_GAP_MS + 300);
+    }, t0 - performance.now() + CHECK_BEATS * CHECK_GAP_MS + 300);
+  };
+  // The event's own time, not the handler's: the handler can run a frame late.
+  const tap = (e: { timeStamp: number }) => run.current?.taps.push(e.timeStamp);
+
+  if (phase === "flash" || phase === "click") {
+    return (
+      <div className="ls-check" role="group" aria-label={copy.click.check}>
+        <span className="ls-hint" aria-live="polite">{phase === "flash" ? copy.click.checkFlash : copy.click.checkClick}</span>
+        <div className="ls-group-row">
+          <span ref={dot} className="ls-check-dot" aria-hidden="true" />
+          <button
+            type="button"
+            className="ls-check-tap"
+            onPointerDown={tap}
+            onKeyDown={(e) => (e.key === " " || e.key === "Enter") && !e.repeat && (e.preventDefault(), tap(e))}
+          >
+            {copy.click.tap}
+          </button>
+          <button type="button" className="ls-chip" onClick={() => (run.current?.stop(), setPhase("idle"))}>
+            {copy.click.skip}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <>
+      {phase === "done" && <span className="ls-hint" aria-live="polite">{copy.click.checkDone(result)}</span>}
+      {phase === "again" && <span className="ls-hint" aria-live="polite">{copy.click.checkAgain}</span>}
+      <div className="ls-group-row">
+        <button type="button" className="ls-chip" onClick={start}>
+          {copy.click.check}
+        </button>
+      </div>
+    </>
   );
 }
 

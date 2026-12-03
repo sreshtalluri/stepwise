@@ -855,6 +855,34 @@ a.ls-chip {
   min-width: 0;
   accent-color: var(--accent);
 }
+/* Check sound timing: a dot that flashes on the beat, and a pad big enough to tap
+   without looking. No transition on the dot: it must be lit on the beat, not fade in. */
+.ls-check {
+  display: grid;
+  gap: 8px;
+}
+.ls-check-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--paper-sunk);
+  flex: none;
+}
+.ls-check-dot.ls-on {
+  background: var(--accent);
+}
+.ls-check-tap {
+  flex: 1;
+  min-height: 56px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--on-accent, var(--stage));
+  font: 600 1rem/1 var(--font-ui);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
 /* The "and" between counts: faint, and lit on the off-beat so it can be seen. */
 .ls-and {
   position: absolute;
