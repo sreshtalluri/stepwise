@@ -52,7 +52,8 @@ def modal_calls(api, monkeypatch):  # noqa: F811
     return state
 
 
-def _at_export(api, retry_count=0, export="fc-export", age_s=800.0, record_retry=None):  # noqa: F811
+def _at_export(api, retry_count=0, export="fc-export", age_s=800.0, record_retry=None,  # noqa: F811
+               export_timeout=None):
     """A job exactly as run_clip leaves it: its last status written, export
     spawned `age_s` ago and recorded in the hand-off Dict."""
     api.results_volume.files[f"/{JOB}.job-meta.json"] = json.dumps({"clip_id": CLIP}).encode()
@@ -65,6 +66,8 @@ def _at_export(api, retry_count=0, export="fc-export", age_s=800.0, record_retry
             "gpu": "fc-run", "beats": None, "token": None, "export": export,
             "export_at": time.time() - age_s,
             "retry_count": retry_count if record_retry is None else record_retry}
+        if export_timeout:
+            api._handoff_dict[f"calls:{JOB}"]["export_timeout"] = export_timeout
 
 
 def _volume_status(api):  # noqa: F811
@@ -175,3 +178,25 @@ def test_the_watchdog_matches_the_worker(api):  # noqa: F811
     timeout = int(re.search(r"^EXPORT_TIMEOUT_S = (\d+)", src, re.M).group(1))
     assert "timeout=EXPORT_TIMEOUT_S)\ndef export_clip_gltf" in src
     assert api_mod.EXPORT_STALE_S > timeout
+
+
+def test_a_long_clips_export_gets_its_own_longer_timeout(api, modal_calls):  # noqa: F811
+    """A 3-minute clip's export runs at 1800 s (modal_app.export_timeout_s):
+    at 800 s it is not overdue, and Modal is not even asked."""
+    _at_export(api, age_s=800, export_timeout=1800)
+    modal_calls["fc-export"] = "dead"
+    assert api.get_job_status(JOB)["state"] == "processing"
+    assert modal_calls["asked"] == []
+    _EXPORT_WATCH_reset(api)
+    _at_export(api, age_s=1800 + 121, export_timeout=1800)
+    assert api.get_job_status(JOB)["error"]["code"] == "export_error"
+
+
+def _EXPORT_WATCH_reset(api):  # noqa: F811,N802
+    api._EXPORT_WATCH.clear()
+
+
+def test_run_clip_records_the_timeout_it_spawned_export_with():
+    src = (Path(__file__).resolve().parent / "modal_app.py").read_text()
+    assert "_with_timeout(export_clip_gltf, clip_s).spawn(" in src
+    assert "export_timeout=export_timeout)" in src

@@ -143,3 +143,25 @@ def test_stage_marks_join_the_ones_run_clip_wrote(monkeypatch, tmp_path):
     modal_app._mark_stages("c", export_started=2.004, finished=3.0)
     assert json.loads((tmp_path / "c.performance.json").read_text()) == {
         "fps": 3.1, "stage_at": {"started": 1.0, "export_started": 2.0, "finished": 3.0}}
+
+
+def test_export_timeout_scales_per_started_minute_and_short_clips_keep_the_warm_pool():
+    t = modal_app.EXPORT_TIMEOUT_S
+    assert [modal_app.export_timeout_s(s) for s in (0, 45, 60, 60.1, 180)] == [t, t, t, 2 * t, 3 * t]
+    fn = type("Fn", (), {"with_options": lambda self, timeout: ("with", timeout)})()
+    assert modal_app._with_timeout(fn, 59.9) is fn
+    assert modal_app._with_timeout(fn, 180) == ("with", 3 * t)
+
+
+def test_only_a_long_clips_document_is_stored_packed():
+    import gzip
+    import json
+    contract = Path(__file__).resolve().parents[2] / "packages/motion-contract"
+    sys.path.insert(0, str(contract / "python"))
+    import motion_result
+    doc = json.loads((contract / "fixtures/good-lesson.json").read_text())
+    assert "encoding" not in json.loads(gzip.decompress(motion_result.dump_doc(doc)))
+    long = dict(doc, sample_times_s=[t + motion_result.PACK_ABOVE_S for t in doc["sample_times_s"]])
+    stored = motion_result.dump_doc(long)
+    assert json.loads(gzip.decompress(stored))["encoding"].startswith("stepwise.motion-result.packed/")
+    assert motion_result.load_doc(stored) == long
