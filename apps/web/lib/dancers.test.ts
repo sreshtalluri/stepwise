@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { dancerBox, dancerLook, detectionBox, firstWellObserved, markerPoint, pickerBox, sideWord, stillCrop } from "./dancers";
+import { dancerBox, dancerLook, detectionBox, firstWellObserved, markerPoint, pickerBox, sideWord, spotlight, stillCrop } from "./dancers";
 import type { Detections } from "./flow";
 import { rootPlacementObserved, type MotionResult } from "./motion";
 
@@ -113,4 +113,11 @@ test("mesh: only the selected dancer renders unless Show everyone, which brings 
   assert.deepEqual(looks(2, false), ["hidden", "hidden", "solo"], "switching swaps which mesh renders");
   assert.deepEqual(looks(0, true), ["solo", "faint", "faint"]);
   assert.equal(dancerLook(0, 0, true), "solo", "a single dancer is unchanged either way");
+});
+
+test("spotlight: a narrow dancer in a shared window is lit, a window-filling one is not", () => {
+  const crop = { x: 0.2, y: 0, width: 0.4, height: 1 };
+  assert.deepEqual(spotlight({ x: 0.2, y: 0.1, width: 0.2, height: 0.8 }, crop), { x: 0, y: 0.1, width: 0.5, height: 0.8 });
+  assert.equal(spotlight({ x: 0.2, y: 0, width: 0.4, height: 1 }, crop), null);
+  assert.equal(spotlight(null, crop), null);
 });

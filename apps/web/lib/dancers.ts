@@ -139,6 +139,21 @@ export function pickerBox(
 }
 
 /**
+ * Where `box` sits inside the card's `stillCrop` window, as fractions of that
+ * window, or null when the box fills most of it anyway. Two dancers side by
+ * side in a landscape clip share one 3:4 window (it must be a body tall), so
+ * the card dims everything but its own dancer rather than cropping tighter
+ * and cutting off heads or feet.
+ */
+export function spotlight(box: Rect | null, crop: Rect): Rect | null {
+  if (!box) return null;
+  const x0 = Math.max(0, (box.x - crop.x) / crop.width), x1 = Math.min(1, (box.x + box.width - crop.x) / crop.width);
+  const y0 = Math.max(0, (box.y - crop.y) / crop.height), y1 = Math.min(1, (box.y + box.height - crop.y) / crop.height);
+  if (!(x1 > x0 && y1 > y0) || (x1 - x0) * (y1 - y0) > 0.8) return null;
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+/**
  * The picker card's window onto the frame, in [0,1] frame space: centred on the
  * dancer's box, grown to a 3:4 portrait IN PIXELS (so a 3:4 card shows it
  * undistorted), and slid back inside the frame rather than padded past its edge.
