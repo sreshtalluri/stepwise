@@ -315,7 +315,9 @@ def process_clip(
                 hand_box_source="yolo_pose",
             )
         for i, people in zip(group, outputs):
-            per_frame[i] = dict(zip(kept[i][1].tolist(), people))
+            # Stripped here, not only at save: `pred_vertices` alone is 221 KB a
+            # person-frame, 1.8 GB held until the npz write at 3 dancers x 180 s.
+            per_frame[i] = dict(zip(kept[i][1].tolist(), map(_strip_person, people)))
 
         if torch.cuda.is_available():
             peak_vram_bytes = max(peak_vram_bytes, torch.cuda.max_memory_allocated())
@@ -459,10 +461,13 @@ def process_clip(
 UNREAD_PER_FRAME_KEYS = ("pred_vertices", "expr_params", "shape_params")
 
 
+def _strip_person(person: dict) -> dict:
+    return {k: v for k, v in person.items() if k not in UNREAD_PER_FRAME_KEYS}
+
+
 def _strip_unread(per_frame: list) -> list:
     return [
-        {tid: {k: v for k, v in person.items() if k not in UNREAD_PER_FRAME_KEYS}
-         for tid, person in frame.items()}
+        {tid: _strip_person(person) for tid, person in frame.items()}
         if isinstance(frame, dict) else frame
         for frame in per_frame
     ]

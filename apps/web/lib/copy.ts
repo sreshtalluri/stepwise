@@ -175,6 +175,8 @@ export const upload = {
     // Over lib/submit.ts MAX_FILE_BYTES (the edge's 100 MB), or a 413: the
     // service's own detail is a bare "Clip is too large.".
     tooLarge: "That file is over 100 MB. Export it at a smaller size and try again.",
+    // Over lib/submit.ts MAX_DIRECT_BYTES, the most a direct upload takes.
+    tooLargeDirect: "That file is over 500 MB. Export it at a smaller size and try again.",
   },
 
   /** While the file goes up (app/upload/page.tsx). */
@@ -434,7 +436,15 @@ export const lesson = {
     guess: "It clicks on our counts, a guess from the music until you set count 1.",
     yours: "It clicks on the counts you set.",
     timing: (ms: number) => (ms === 0 ? "Sound timing" : `Sound timing: ${ms > 0 ? "+" : ""}${ms} ms`),
-    timingHint: "On wireless headphones or a speaker the sound can arrive late. Turn the click on, then slide until it lands as the count changes.",
+    timingHint: "On wireless headphones or a speaker the sound can arrive late. Check it by tapping along, or slide until the click lands as the count changes.",
+    check: "Check sound timing",
+    checkFlash: "Tap with the flash, 8 times.",
+    checkClick: "Now tap with the click, 8 times. Just listen.",
+    tap: "Tap",
+    skip: "Skip",
+    checkDone: (ms: number) =>
+      ms === 0 ? "Your sound is on time." : ms > 0 ? `Your sound arrives ${ms} ms late. The picture now waits for it.` : `Your screen shows ${-ms} ms late. The picture now runs that much early.`,
+    checkAgain: "We didn't catch enough taps. Try again?",
   },
 
   /** How many counts a chip or a preset loops. Nothing is forced to be an eight. */

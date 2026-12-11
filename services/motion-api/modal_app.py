@@ -421,6 +421,12 @@ SAM3D_MHR = f"{WEIGHTS_DIR}/facebook__sam-3d-body-dinov3/assets/mhr_model.pt"
     # at a time) is CPU-bound: identical runs measured 0.34-0.6 s/frame
     # (docs/research/pipeline-latency.md #5). ~$0.01 a job at 4 cores.
     cpu=4.0,
+    # Explicit, so a long clip cannot be squeezed by Modal's default request:
+    # 11.2 GB peak RSS measured on a 2-dancer 33 s clip, almost all of it the
+    # models and CUDA host state. Without pred_vertices, per_frame's kept
+    # arrays come to ~10 KB a person-frame (estimated): ~0.2 GB at 6 dancers
+    # x 180 s. 16 GiB holds that with headroom (docs/research/long-clips.md).
+    memory=16384,
     # To batch single-dancer frames (about half the GPU stage; OFF until the
     # owner has compared a lesson made both ways, see tools/process_clip.py
     # RECON_BATCH): secrets=OBS_SECRETS + [modal.Secret.from_dict({"RECON_BATCH": "8"})]
@@ -551,6 +557,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     import gzip
     import json
     import os
+    import resource
     import shutil
     import sys
     import time
@@ -701,6 +708,9 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
         # (tools/dancer_select.py). Operator-only, like track_hygiene.
         "dancer_selection": result.get("dancer_selection", []),
         "stage_at": {k: round(v, 2) for k, v in stage_at.items()},
+        # This container's peak RSS so far (a warm one has run earlier clips
+        # too): what Reconstructor's `memory=` is sized against.
+        "peak_rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
     }
     guard()
     with open(f"{RESULTS_DIR}/{clip_id}.performance.json", "w") as f:
@@ -743,8 +753,10 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     # and it is committed before the spawn, so it can never land after export's.
     write_status("processing", "Building the 3D body file", 0.97)
     guard()
+    clip_s = float(result["sample_times_s"][-1]) if len(result["sample_times_s"]) else 0.0
+    export_timeout = export_timeout_s(clip_s)
     try:
-        export_call = export_clip_gltf.spawn(clip_id, job_id, retry_count)
+        export_call = _with_timeout(export_clip_gltf, clip_s).spawn(clip_id, job_id, retry_count)
     except Exception as e:  # noqa: BLE001 -- could not even hand over to export
         write_status(
             "failed", "", None,
@@ -760,7 +772,8 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     try:
         key = f"calls:{job_id}"
         gpu_handoff[key] = dict(gpu_handoff.get(key) or {}, export=export_call.object_id,
-                                export_at=time.time(), retry_count=retry_count)
+                                export_at=time.time(), retry_count=retry_count,
+                                export_timeout=export_timeout)
     except Exception as e:  # noqa: BLE001
         print(f"[export] could not record the export call for {job_id}: {e}")
 
@@ -1555,8 +1568,11 @@ EXPORT_TIMEOUT_S = 600
 # No GPU (see gltf_image). cpu=2: the work is single-threaded -- 2, 4 and 8
 # cores measured the same -- and the second core is headroom for the Volume
 # and R2 I/O. memory: 1.25-1.33 GB peak RSS measured on a 1-dancer 45 s clip
-# and a 4-dancer clip; 3 GiB leaves room for 6 dancers at 60 s.
-@app.function(image=gltf_image, cpu=2.0, memory=3072,
+# and a 4-dancer clip. The MotionResult build is what grows with clip length
+# (1.0 GB peak measured for 3 dancers x 180 s, docs/research/long-clips.md),
+# so 4 GiB holds 6 dancers x 180 s; the other dancers' GLBs are built on
+# export_track_glb containers, not here.
+@app.function(image=gltf_image, cpu=2.0, memory=4096,
               volumes={WEIGHTS_DIR: weights, RESULTS_DIR: results, UPLOADS_DIR: uploads},
               secrets=R2_SECRET + OBS_SECRETS, timeout=EXPORT_TIMEOUT_S)
 def export_clip_gltf(clip_id: str, job_id: str | None = None, retry_count: int | None = None):
@@ -1735,6 +1751,178 @@ def _write_job_status(job_id: str, state: str, stage_message: str, progress, ret
     print(f"[job-status] {state} {progress if progress is not None else '-'}  {stage_message}")
 
 
+def _track_glb(clip_id: str, track_id: int, per_frame, fps: float, character) -> bytes | None:
+    """One dancer's finished GLB (region-split, LINEAR), built in /tmp and
+    returned as bytes; None for a dancer with no observed sample. Pure of the
+    Volume and of R2: the caller (_export_clip_gltf) names and writes it, after
+    its removal check, so a worker container never makes a durable write."""
+    import sys
+
+    import numpy as np
+    import pymomentum.geometry as pym_geo
+
+    sys.path.insert(0, "/app/motion-api-tools")
+    from region_mask import RegionMappingError, split_glb_by_region
+
+    n_samples = len(per_frame)
+    skel_states = np.zeros((n_samples, 127, 8), dtype=np.float32)
+
+    # Pass 1: collect the observed poses by sample index.
+    observed: dict[int, "np.ndarray"] = {}
+    for i in range(n_samples):
+        person = per_frame[i].get(track_id) if isinstance(per_frame[i], dict) else None
+        if person is not None and "skel_state" in person:
+            observed[i] = np.asarray(person["skel_state"], dtype=np.float32)
+    n_observed = len(observed)
+    if not observed:
+        print(f"track {track_id}: no observed samples, skipping export")
+        return None
+
+    # Pass 2: forward-hold, and BACK-FILL the leading gap from the first
+    # observed pose.
+    #
+    # The leading gap used to be filled with np.zeros((127, 8)). That is
+    # NOT a neutral pose: a skel_state row carries a quaternion, and an
+    # all-zero quaternion has zero norm, so normalizing it yields NaN.
+    # A single NaN frame propagates through the skeleton's world matrices
+    # and makes the ENTIRE model vanish in any glTF viewer -- verified
+    # against solo-01, whose frame 0 is one of its 5 unreconstructed
+    # frames: 128 of 235 animation channels had a NaN at frame 0 and
+    # nothing rendered at all.
+    #
+    # Back-filling is the same honesty argument the forward-hold already
+    # makes (a held pose plays as a visible freeze, it does not claim
+    # motion that was not observed), just applied at the start of the
+    # clip instead of the middle. It also needs no knowledge of the
+    # skel_state layout, unlike constructing a true identity pose.
+    first_observed_idx = min(observed)
+    held = observed[first_observed_idx]
+    for i in range(n_samples):
+        if i in observed:
+            held = observed[i]
+        skel_states[i] = held
+
+    if not np.all(np.isfinite(skel_states)):
+        # Never export a NaN/Inf animation: it fails silently at render
+        # time (an invisible model), which is the worst possible failure
+        # mode -- it looks like a viewer bug, not a pipeline bug.
+        bad = np.argwhere(~np.isfinite(skel_states))
+        raise ValueError(
+            f"track {track_id}: non-finite skel_state values before export "
+            f"({len(bad)} entries, first at sample {bad[0][0]} joint {bad[0][1]}). "
+            "Refusing to write a GLB that would render as nothing."
+        )
+
+    print(f"track {track_id}: {n_observed}/{n_samples} samples observed "
+          f"(first at {first_observed_idx}, leading gap back-filled)")
+
+    # Built in /tmp, not on the mount: Modal commits a mounted Volume in the
+    # background, and a half-rewritten GLB must never be what lands there.
+    out_path = f"/tmp/{clip_id}_track{track_id}.glb"
+    pym_geo.Character.save_gltf_from_skel_states(out_path, character, fps, skel_states)
+    print(f"SAVED {out_path} (single mesh, pre-region-split)")
+
+    # In place: same path, same animation/skin, mesh now split into named
+    # region_<id> sub-meshes. Fails loudly rather than shipping a GLB with
+    # no masking surface -- DESIGN.md §7h's honesty standard applies to
+    # this mapping just as much as to what gets rendered from it.
+    try:
+        region_triangle_counts = split_glb_by_region(out_path, out_path)
+    except RegionMappingError as e:
+        raise RuntimeError(
+            f"{clip_id} track {track_id}: real MHR skeleton's joint names didn't match "
+            f"REGIONS closely enough to mask body parts safely: {e}"
+        ) from e
+    empty_regions = [r for r, n in region_triangle_counts.items() if n == 0]
+    if empty_regions:
+        print(f"track {track_id}: regions with NO surface (check before trusting masking): {empty_regions}")
+    print(f"track {track_id}: region triangle counts: {region_triangle_counts}")
+
+    print(f"SAVED {out_path} (region-split)")
+
+    # INTEGRATION (second pass): the interpolation rewrite runs LAST, after
+    # the region split, and the order is load-bearing in one direction only.
+    # Both stages rewrite the same GLB with pygltflib. split_glb_by_region
+    # leaves animation channels and samplers untouched but DOES rebuild the
+    # binary chunk (it appends new accessors for the per-region sub-meshes),
+    # so running the rewrite first would still leave LINEAR in the file --
+    # but unverified, because nothing would re-read the shipped bytes.
+    # Running it last means `_rewrite_interpolation_linear`'s three checks
+    # (binary chunk untouched by the rewrite, every sampler LINEAR, no
+    # non-finite float in the chunk) all execute against the file that is
+    # actually shipped, and the finite check now covers the split's new
+    # vertex accessors as well as the animation.
+    #
+    # pymomentum always writes STEP; nothing downstream can ask it not to.
+    # See _rewrite_interpolation_linear for the measurements behind LINEAR.
+    interp = _rewrite_interpolation_linear(out_path)
+    with open(out_path, "rb") as f:
+        glb = f.read()
+    os.remove(out_path)
+    print(f"track {track_id}: {len(glb)} bytes ({interp['n_rewritten']}/{interp['n_samplers']} "
+          f"samplers rewritten to {interp['interpolation']})")
+    return glb
+
+
+def _export_inputs(clip_id: str):
+    """The npz, its per-frame list and its real sample rate."""
+    import numpy as np
+
+    npz_path = f"{RESULTS_DIR}/{clip_id}.npz"
+    print(f"loading {npz_path}")
+    data = np.load(npz_path, allow_pickle=True)
+    if bool(data["refused"]):
+        raise RuntimeError(f"{clip_id} was refused by run_clip ({data['refusal_reason']}), nothing to export")
+    # The real sample rate, derived from the npz's own timeline rather than
+    # hardcoded. run_clip takes an `fps` argument, so the old hardcoded 15.0
+    # silently mislabelled the timing of any run that did not use the default
+    # -- a 30 fps reconstruction was exported as a 15 fps animation, i.e.
+    # playing at half speed. sample_times_s is written by process_clip as
+    # `i / fps`, so the spacing IS the sample rate, and deriving it here also
+    # keeps a standalone re-export correct without threading a parameter
+    # through that could disagree with the data it describes.
+    sample_times_s = data["sample_times_s"]
+    if len(sample_times_s) < 2:
+        raise ValueError(f"{clip_id}: need at least 2 samples to establish a frame rate")
+    fps = round(1.0 / float(sample_times_s[1] - sample_times_s[0]), 6)
+    print(f"sample rate from npz timeline: {fps} fps ({len(sample_times_s)} samples)")
+    return data, data["per_frame"], fps
+
+
+def _standard_body():
+    """The standard body: lod3's own rest mesh, the same for every dancer."""
+    import pymomentum.geometry as pym_geo
+    return pym_geo.Character.load_fbx(f"{WEIGHTS_DIR}/mhr-assets/lod3.fbx")
+
+
+# One more dancer of the same clip, on its own CPU container, so a 3-dancer
+# export takes one dancer's time (0.5 s per dancer-second, serial before).
+# Same image and sizing as export_clip_gltf; no secrets: it writes nothing.
+@app.function(image=gltf_image, cpu=2.0, memory=3072,
+              volumes={WEIGHTS_DIR: weights, RESULTS_DIR: results}, timeout=EXPORT_TIMEOUT_S)
+def export_track_glb(clip_id: str, track_id: int) -> bytes | None:
+    results.reload()  # the npz run_clip just committed (see _export_clip_gltf)
+    _, per_frame, fps = _export_inputs(clip_id)
+    return _track_glb(clip_id, track_id, per_frame, fps, _standard_body())
+
+
+def export_timeout_s(clip_s: float) -> int:
+    """export_clip_gltf's (and each export_track_glb's) timeout for a clip this
+    long: EXPORT_TIMEOUT_S per started minute. api.py's watchdog waits past the
+    value run_clip records with the call.
+    ponytail: linear in clip length, which over-covers the parallel dancer
+    stage; measure a 180 s export before tightening it."""
+    import math
+    return EXPORT_TIMEOUT_S * max(1, math.ceil(clip_s / 60.0))
+
+
+def _with_timeout(fn, clip_s: float):
+    """`fn` at export_timeout_s(clip_s). Up to a minute it is `fn` itself, so
+    short clips keep the one warm pool (with_options starts a separate one)."""
+    t = export_timeout_s(clip_s)
+    return fn if t == EXPORT_TIMEOUT_S else fn.with_options(timeout=t)
+
+
 def _export_clip_gltf(clip_id: str, job_id: str | None = None):
     """Stage 6c: the real fix (W8) -- export the ACTUAL reconstructed motion
     from a run_clip() result, not a neutral pose. One GLB per confidently-
@@ -1774,14 +1962,7 @@ def _export_clip_gltf(clip_id: str, job_id: str | None = None):
     a tolerant matcher instead of a hardcoded naming guess.
     """
     import os
-    import shutil
     import sys
-
-    import numpy as np
-    import pymomentum.geometry as pym_geo
-
-    sys.path.insert(0, "/app/motion-api-tools")
-    from region_mask import RegionMappingError, split_glb_by_region
 
     npz_path = f"{RESULTS_DIR}/{clip_id}.npz"
     # The same read-after-write window run_clip already guards `uploads`
@@ -1808,138 +1989,32 @@ def _export_clip_gltf(clip_id: str, job_id: str | None = None):
         retention.ensure_not_removed(results, clip_id)
 
     guard()
-    print(f"loading {npz_path}")
-    data = np.load(npz_path, allow_pickle=True)
-    if bool(data["refused"]):
-        raise RuntimeError(f"{clip_id} was refused by run_clip ({data['refusal_reason']}), nothing to export")
-
-    per_frame = data["per_frame"]  # array of dicts, one per sample
+    data, per_frame, fps = _export_inputs(clip_id)  # per_frame: one dict per sample
     confident_track_ids = data["confident_track_ids"].tolist()
-    n_samples = len(per_frame)
 
-    lod_path = f"{WEIGHTS_DIR}/mhr-assets/lod3.fbx"
-
-    # The real sample rate, derived from the npz's own timeline rather than
-    # hardcoded. run_clip takes an `fps` argument, so the old hardcoded 15.0
-    # silently mislabelled the timing of any run that did not use the default
-    # -- a 30 fps reconstruction was exported as a 15 fps animation, i.e.
-    # playing at half speed. sample_times_s is written by process_clip as
-    # `i / fps`, so the spacing IS the sample rate, and deriving it here also
-    # keeps a standalone re-export correct without threading a parameter
-    # through that could disagree with the data it describes.
-    sample_times_s = data["sample_times_s"]
-    if len(sample_times_s) < 2:
-        raise ValueError(f"{clip_id}: need at least 2 samples to establish a frame rate")
-    fps = round(1.0 / float(sample_times_s[1] - sample_times_s[0]), 6)
-    print(f"sample rate from npz timeline: {fps} fps ({len(sample_times_s)} samples)")
-
-    # The standard body: lod3's own rest mesh, the same for every dancer.
-    character = pym_geo.Character.load_fbx(lod_path)
+    # One container per extra dancer, started first, while this one builds the
+    # first dancer itself (a solo clip starts no second container). Bytes come
+    # back here; only this container writes, after its removal check.
+    clip_s = float(data["sample_times_s"][-1])
+    others = {tid: _with_timeout(export_track_glb, clip_s).spawn(clip_id, tid) for tid in confident_track_ids[1:]}
+    glbs = {tid: _track_glb(clip_id, tid, per_frame, fps, _standard_body()) for tid in confident_track_ids[:1]}
+    glbs.update({tid: call.get() for tid, call in others.items()})
 
     out_paths = {}
     for track_id in confident_track_ids:
-        skel_states = np.zeros((n_samples, 127, 8), dtype=np.float32)
-
-        # Pass 1: collect the observed poses by sample index.
-        observed: dict[int, "np.ndarray"] = {}
-        for i in range(n_samples):
-            person = per_frame[i].get(track_id) if isinstance(per_frame[i], dict) else None
-            if person is not None and "skel_state" in person:
-                observed[i] = np.asarray(person["skel_state"], dtype=np.float32)
-        n_observed = len(observed)
-        if not observed:
-            print(f"track {track_id}: no observed samples, skipping export")
+        glb = glbs[track_id]
+        if glb is None:
             continue
-
-        # Pass 2: forward-hold, and BACK-FILL the leading gap from the first
-        # observed pose.
-        #
-        # The leading gap used to be filled with np.zeros((127, 8)). That is
-        # NOT a neutral pose: a skel_state row carries a quaternion, and an
-        # all-zero quaternion has zero norm, so normalizing it yields NaN.
-        # A single NaN frame propagates through the skeleton's world matrices
-        # and makes the ENTIRE model vanish in any glTF viewer -- verified
-        # against solo-01, whose frame 0 is one of its 5 unreconstructed
-        # frames: 128 of 235 animation channels had a NaN at frame 0 and
-        # nothing rendered at all.
-        #
-        # Back-filling is the same honesty argument the forward-hold already
-        # makes (a held pose plays as a visible freeze, it does not claim
-        # motion that was not observed), just applied at the start of the
-        # clip instead of the middle. It also needs no knowledge of the
-        # skel_state layout, unlike constructing a true identity pose.
-        first_observed_idx = min(observed)
-        held = observed[first_observed_idx]
-        for i in range(n_samples):
-            if i in observed:
-                held = observed[i]
-            skel_states[i] = held
-
-        if not np.all(np.isfinite(skel_states)):
-            # Never export a NaN/Inf animation: it fails silently at render
-            # time (an invisible model), which is the worst possible failure
-            # mode -- it looks like a viewer bug, not a pipeline bug.
-            bad = np.argwhere(~np.isfinite(skel_states))
-            raise ValueError(
-                f"track {track_id}: non-finite skel_state values before export "
-                f"({len(bad)} entries, first at sample {bad[0][0]} joint {bad[0][1]}). "
-                "Refusing to write a GLB that would render as nothing."
-            )
-
-        print(f"track {track_id}: {n_observed}/{n_samples} samples observed "
-              f"(first at {first_observed_idx}, leading gap back-filled)")
-
-        # Built in /tmp, not on the mount: Modal commits a mounted Volume in the
-        # background, and a half-rewritten GLB must never be what lands there.
-        out_path = f"/tmp/{clip_id}_track{track_id}.glb"
-        pym_geo.Character.save_gltf_from_skel_states(out_path, character, fps, skel_states)
-        print(f"SAVED {out_path} (single mesh, pre-region-split)")
-
-        # In place: same path, same animation/skin, mesh now split into named
-        # region_<id> sub-meshes. Fails loudly rather than shipping a GLB with
-        # no masking surface -- DESIGN.md §7h's honesty standard applies to
-        # this mapping just as much as to what gets rendered from it.
-        try:
-            region_triangle_counts = split_glb_by_region(out_path, out_path)
-        except RegionMappingError as e:
-            raise RuntimeError(
-                f"{clip_id} track {track_id}: real MHR skeleton's joint names didn't match "
-                f"REGIONS closely enough to mask body parts safely: {e}"
-            ) from e
-        empty_regions = [r for r, n in region_triangle_counts.items() if n == 0]
-        if empty_regions:
-            print(f"track {track_id}: regions with NO surface (check before trusting masking): {empty_regions}")
-        print(f"track {track_id}: region triangle counts: {region_triangle_counts}")
-
-        print(f"SAVED {out_path} (region-split)")
-
-        # INTEGRATION (second pass): the interpolation rewrite runs LAST, after
-        # the region split, and the order is load-bearing in one direction only.
-        # Both stages rewrite the same GLB with pygltflib. split_glb_by_region
-        # leaves animation channels and samplers untouched but DOES rebuild the
-        # binary chunk (it appends new accessors for the per-region sub-meshes),
-        # so running the rewrite first would still leave LINEAR in the file --
-        # but unverified, because nothing would re-read the shipped bytes.
-        # Running it last means `_rewrite_interpolation_linear`'s three checks
-        # (binary chunk untouched by the rewrite, every sampler LINEAR, no
-        # non-finite float in the chunk) all execute against the file that is
-        # actually shipped, and the finite check now covers the split's new
-        # vertex accessors as well as the animation.
-        #
-        # pymomentum always writes STEP; nothing downstream can ask it not to.
-        # See _rewrite_interpolation_linear for the measurements behind LINEAR.
-        interp = _rewrite_interpolation_linear(out_path)
         # Named after its own bytes (storage.versioned_name), so a re-export is
         # a new asset id and a new URL -- never a year-cached stale GLB under
         # the old one. Identical bytes keep the identical name.
         guard()
-        with open(out_path, "rb") as f:
-            glb_name = storage.versioned_name(f"{clip_id}_track{track_id}.glb", f.read())
-        shutil.move(out_path, f"{RESULTS_DIR}/{glb_name}")
+        glb_name = storage.versioned_name(f"{clip_id}_track{track_id}.glb", glb)
         out_path = f"{RESULTS_DIR}/{glb_name}"
+        with open(out_path, "wb") as f:
+            f.write(glb)
         out_paths[track_id] = out_path
-        print(f"SAVED {out_path} (region-split, {interp['n_rewritten']}/{interp['n_samplers']} "
-              f"samplers rewritten to {interp['interpolation']})")
+        print(f"SAVED {out_path}")
 
     # W4: api.py builds MotionResult from the npz + this manifest without
     # needing pymomentum/CUDA installed -- it never needs to know the GLB
@@ -1971,7 +2046,6 @@ def _export_clip_gltf(clip_id: str, job_id: str | None = None):
     # Gzipped because it is JSON: 7.15 MB -> 1.49 MB measured on solo-01, and
     # api.py serves it straight back out without re-reading 296 x 127 joints
     # through a Python quaternion multiply on every request.
-    import gzip
     import sys
     sys.path.insert(0, "/app")
     sys.path.insert(0, "/app/packages/motion-contract/python")
@@ -1995,7 +2069,7 @@ def _export_clip_gltf(clip_id: str, job_id: str | None = None):
         check = validate_motion_result(doc)
         if not check.valid:
             raise ValueError(f"contract validation failed: {check.errors[:5]}")
-        gz = gzip.compress(json.dumps(doc, separators=(",", ":")).encode(), 6)
+        gz = motion_result.dump_doc(doc)  # packed above PACK_ABOVE_S
         mr_version = storage.content_version(gz)
         guard()
         with open(f"{RESULTS_DIR}/{clip_id}.motion-result.json.gz", "wb") as f:

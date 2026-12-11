@@ -21,6 +21,8 @@ const MAX_SECONDS = 60;
  * so the smaller is the real limit: stopped here, before a long upload fails at the end.
  */
 export const MAX_FILE_BYTES = 100_000_000;
+/** Bigger files go straight to R2 (sendDirect), up to the service's MAX_DIRECT_UPLOAD_BYTES. */
+export const MAX_DIRECT_BYTES = 500 * 1024 * 1024;
 
 /**
  * Wake the service before the clip is sent. It scales to zero, and its GPU pre-warm
@@ -82,7 +84,7 @@ export async function submitFile(
   { onProgress, signal }: { onProgress?: (pct: number) => void; signal?: AbortSignal } = {},
 ): Promise<Submitted> {
   if (!file.type.startsWith("video/")) return { error: copy.errors.wrongType, kind: "file" };
-  if (file.size > MAX_FILE_BYTES) return { error: copy.errors.tooLarge, kind: "file" };
+  if (file.size > MAX_DIRECT_BYTES) return { error: copy.errors.tooLargeDirect, kind: "file" };
   const seconds = await readDuration(file);
   // A clip whose duration cannot be read is not rejected here: the service
   // normalises with ffprobe and is the authority. Only a confidently over-long
@@ -90,18 +92,17 @@ export async function submitFile(
   if (seconds !== null && seconds > MAX_SECONDS + 0.5) return { error: copy.errors.tooLong, kind: "file" };
 
   try {
-    const body = new FormData();
-    // Field name and route both match services/motion-api's `POST /clips`.
-    body.append("file", file);
-    const res = await new Promise<Response>((ok, fail) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/clips");
-      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.floor((100 * e.loaded) / e.total));
-      xhr.onload = () => ok(new Response(xhr.responseText, { status: xhr.status }));
-      xhr.onerror = xhr.onabort = () => fail(new Error("upload failed"));
-      signal?.addEventListener("abort", () => xhr.abort());
-      xhr.send(body);
-    });
+    let res: Response;
+    if (file.size > MAX_FILE_BYTES) {
+      const direct = await sendDirect(file, (body, url) => send("PUT", url, body, onProgress, signal));
+      if (!(direct instanceof Response)) return direct;
+      res = direct;
+    } else {
+      const body = new FormData();
+      // Field name and route both match services/motion-api's `POST /clips`.
+      body.append("file", file);
+      res = await send("POST", "/api/clips", body, onProgress, signal);
+    }
     // Same rule as the link door: when the service explains the failure
     // (a 429 says when to come back), show its words, not ours.
     if (!res.ok) return failureFrom(res, copy.errors.uploadFailed);
@@ -113,6 +114,52 @@ export async function submitFile(
   } catch {
     return { error: copy.errors.uploadFailed, kind: "unreachable" };
   }
+}
+
+/** XHR, not fetch: fetch cannot report upload progress. Rejects on a network failure or an abort. */
+function send(method: string, url: string, body: XMLHttpRequestBodyInit, onProgress?: (pct: number) => void,
+  signal?: AbortSignal): Promise<Response> {
+  return new Promise<Response>((ok, fail) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.floor((100 * e.loaded) / e.total));
+    xhr.onload = () => ok(new Response(xhr.responseText, { status: xhr.status }));
+    xhr.onerror = xhr.onabort = () => fail(new Error("upload failed"));
+    signal?.addEventListener("abort", () => xhr.abort());
+    xhr.send(body);
+  });
+}
+
+/**
+ * A file over the edge's 100 MB: straight into R2 with a presigned PUT, then
+ * `POST /clips/finalize`, which takes it through the same checks as `POST /clips`
+ * and answers the same way. The service answers 404 when R2 is not configured:
+ * then the 100 MB limit stands. The bucket needs a CORS rule allowing PUT from
+ * the site (docs/research/long-clips.md), or the PUT fails as a network error.
+ */
+export async function sendDirect(
+  file: File,
+  put: (body: Blob, url: string) => Promise<Response>,
+  fetchImpl: typeof fetch = (u, i) => fetch(u, i),
+): Promise<Response | { error: string; kind: Failure }> {
+  // The exact byte count is signed into the PUT: R2 refuses a body of any other length.
+  const start = await fetchImpl("/api/clips/direct", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bytes: file.size }),
+  });
+  if (start.status === 404) return { error: copy.errors.tooLarge, kind: "file" };
+  if (start.status === 413) return { error: copy.errors.tooLargeDirect, kind: "file" };
+  if (!start.ok) return failureFrom(start, copy.errors.uploadFailed);
+  const { clip_id, upload_url, max_bytes } = (await start.json()) as { clip_id: string; upload_url: string; max_bytes: number };
+  if (file.size > max_bytes) return { error: copy.errors.tooLargeDirect, kind: "file" };
+  const stored = await put(file, upload_url);
+  if (!stored.ok) return { error: copy.errors.uploadFailed, kind: "unreachable" };
+  return fetchImpl("/api/clips/finalize", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clip_id }),
+  });
 }
 
 /** Duration in seconds, or null if the browser cannot tell us. */

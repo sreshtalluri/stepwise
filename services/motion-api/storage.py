@@ -122,6 +122,14 @@ def video_key(clip_id: str) -> str:
     return f"video/{clip_id}.mp4"
 
 
+def incoming_key(clip_id: str) -> str:
+    """A browser's direct upload (api.py POST /clips/direct), until
+    POST /clips/finalize takes it in and deletes it. Not a lesson yet.
+    ponytail: an upload that is never finalized stays here; give the bucket a
+    1-day lifecycle rule on `incoming/` (docs/research/long-clips.md)."""
+    return f"incoming/{clip_id}.mp4"
+
+
 def audio_key(clip_id: str) -> str:
     """The lesson's song on its own (lesson_audio.py). Under `video/{clip}.` on
     purpose: clip_prefixes already sweeps that, so a removal takes it too."""
@@ -185,7 +193,7 @@ def clip_prefixes(clip_id: str) -> list[str]:
     every GLB and MotionResult included -- which is why deletion lists by
     prefix instead of deriving names. `{clip}.` / `{clip}_track` cannot match
     another lesson: clip ids are fixed-length hex."""
-    return [f"video/{clip_id}.", f"motion-result/{clip_id}.", f"glb/{clip_id}_track"]
+    return [f"video/{clip_id}.", f"motion-result/{clip_id}.", f"glb/{clip_id}_track", f"incoming/{clip_id}."]
 
 
 def list_keys(prefix: str) -> list[str]:
@@ -267,6 +275,25 @@ def exists(key: str) -> bool:
         if e.response["Error"]["Code"] in ("404", "NoSuchKey", "403"):
             return False
         raise
+
+
+def size(key: str) -> Optional[int]:
+    """The object's byte count, or None if it is not there."""
+    from botocore.exceptions import ClientError
+    try:
+        return int(client().head_object(Bucket=bucket(), Key=key)["ContentLength"])
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey", "403"):
+            return None
+        raise
+
+
+def upload_url(key: str, n_bytes: int, ttl_s: int) -> str:
+    """A presigned PUT for one object of exactly `n_bytes`: Content-Length is
+    signed, and R2 answers 403 to a body of any other length (measured
+    2026-11-28: 20 and 5 bytes refused on a 10-byte URL, 10 accepted)."""
+    return client().generate_presigned_url(
+        "put_object", Params={"Bucket": bucket(), "Key": key, "ContentLength": n_bytes}, ExpiresIn=ttl_s)
 
 
 def delete(key: str) -> bool:

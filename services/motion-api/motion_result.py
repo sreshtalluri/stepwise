@@ -41,6 +41,7 @@ marked at their sites.
 """
 from __future__ import annotations
 
+import gzip
 import io
 import json
 from pathlib import Path
@@ -559,3 +560,26 @@ def build_motion_result(job_id: str, clip_id: str, npz_bytes: bytes | None,
     if proposed_counts:
         doc["proposed_counts"] = proposed_counts
     return doc
+
+
+# Above this the stored/served document is packed (packages/motion-contract
+# python/motion_contract/packed.py): ~0.27 MB of JSON per dancer-second is one
+# parse an iPhone does not survive at 3 dancers x 180 s (795 MB of WebKit RSS
+# measured, 280 MB packed). At or under it, the plain MotionResult as always,
+# so every lesson made so far, and every client that predates packing, is
+# unaffected. 60 s is today's cap: nothing is packed until the cap is raised.
+PACK_ABOVE_S = 60.0
+
+
+def dump_doc(doc: dict) -> bytes:
+    """The gzipped bytes a MotionResult is stored and served as."""
+    from motion_contract import pack_motion_result
+    times = doc["sample_times_s"]
+    out = pack_motion_result(doc) if times and times[-1] > PACK_ABOVE_S else doc
+    return gzip.compress(json.dumps(out, separators=(",", ":")).encode(), 6)
+
+
+def load_doc(stored: bytes) -> dict:
+    """The MotionResult stored bytes hold, packed or not."""
+    from motion_contract import unpack_motion_result
+    return unpack_motion_result(json.loads(gzip.decompress(stored)))

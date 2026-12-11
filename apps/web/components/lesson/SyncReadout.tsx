@@ -10,6 +10,8 @@ import { syncStats } from "./audioClock";
  * - picture: picture minus sound, ms. Near 0 is in sync; + is the picture ahead.
  * - landed: the same, on the first frame after the last loop wrap.
  * - seek: how long a video seek takes here (the picture is sent that early).
+ * - added: output latency the browser reports but left out of its timestamp (WebKit).
+ * - mesh lead: the overlay mesh carried this far past the last frame (hooks.ts).
  */
 export default function SyncReadout() {
   const [on, setOn] = useState(false);
@@ -26,7 +28,8 @@ export default function SyncReadout() {
           `audio ${s.stage}${s.source ? ` (${s.source})` : ""} · ctx ${s.ctx}${s.shiftMs ? ` · shift ${s.shiftMs} ms` : ""}`,
           `picture ${n(s.pictureMs)} ms · landed ${n(s.landedMs)} ms`,
           `seek ${n(s.seekMs)} ms · wraps ${s.wraps}`,
-          `nudge ${s.offsetMs} ms · out ${n(s.outputLatencyMs)} · base ${n(s.baseLatencyMs)} · ts ${s.outputTimestamp ? "yes" : "no"}`,
+          `nudge ${s.offsetMs} ms · out ${n(s.outputLatencyMs)} · base ${n(s.baseLatencyMs)} · ts ${s.outputTimestamp ? "yes" : "no"} · added ${s.addedMs}`,
+          `mesh lead ${n(s.meshLeadMs)} ms · frames late ${s.frameLateMs} ms`,
         ].join("\n"),
       );
     };

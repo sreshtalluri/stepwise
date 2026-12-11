@@ -7,6 +7,8 @@ from typing import Any
 
 import jsonschema
 
+from .packed import unpack_motion_result
+
 _SCHEMA_DIR = Path(__file__).resolve().parent.parent.parent / "schema"
 _MOTION_RESULT_SCHEMA = json.loads((_SCHEMA_DIR / "motion-result.schema.json").read_text())
 _JOB_STATUS_SCHEMA = json.loads((_SCHEMA_DIR / "job-status.schema.json").read_text())
@@ -93,6 +95,8 @@ def _check_invariants(doc: dict[str, Any]) -> list[str]:
 
 
 def validate_motion_result(doc: dict[str, Any]) -> ValidationResult:
+    """A packed document (packed.py) is validated as the MotionResult it encodes."""
+    doc = unpack_motion_result(doc)
     schema_errors = list(jsonschema.Draft202012Validator(_MOTION_RESULT_SCHEMA).iter_errors(doc))
     if schema_errors:
         return ValidationResult(valid=False, errors=_format_errors(schema_errors))

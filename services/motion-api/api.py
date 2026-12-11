@@ -136,7 +136,7 @@ async def _prewarm_gpu(request: Request, call_next):
     """
     token = None
     if request.method == "POST" and (
-            request.url.path == "/clips"
+            request.url.path in ("/clips", "/clips/finalize")  # finalize: overlaps the R2 read
             or (request.url.path == "/clips/link"
                 and ingest.invite_code_ok(request.headers.get("x-invite-code")))):
         try:
@@ -445,7 +445,8 @@ def _too_many(e: ratelimit.Limited) -> HTTPException:
 
 
 def _store_and_dispatch(tmp_path: str, clip_id: str, fp: dict, http: Request,
-                        source_key: str | None = None, credit: dict | None = None) -> DispatchResponse:
+                        source_key: str | None = None, credit: dict | None = None,
+                        charged: bool = False) -> DispatchResponse:
     """The single path from "we have the bytes" to "a job is running".
 
     Both front doors -- an uploaded file and a pasted link -- end here, so
@@ -457,7 +458,9 @@ def _store_and_dispatch(tmp_path: str, clip_id: str, fp: dict, http: Request,
     # Charged here and nowhere earlier: both dedupe layers have already said
     # "no existing lesson", so this request really will spend a GPU run. And
     # before any byte is stored, so a 429 leaves no half-made lesson behind.
-    _limited(http, charge_as=(job_id, clip_id))
+    # `charged`: a direct upload paid when its URL was minted (POST /clips/direct).
+    if not charged:
+        _limited(http, charge_as=(job_id, clip_id))
     _created(http, fp, "link" if source_key else "file", clip_id, job_id)
     with uploads_volume.batch_upload(force=True) as batch:
         batch.put_file(tmp_path, f"/{clip_id}.mp4")
@@ -530,9 +533,12 @@ async def upload_clip(http: Request, file: UploadFile = File(...)) -> DispatchRe
     return await run_in_threadpool(_ingest_upload, tmp_path, http)
 
 
-def _ingest_upload(tmp_path: str, http: Request) -> DispatchResponse:
+def _ingest_upload(tmp_path: str, http: Request, clip_id: str | None = None,
+                   max_seconds: float | None = None, charged: bool = False) -> DispatchResponse:
     try:
         fp = fingerprint.fingerprint(tmp_path)
+        if max_seconds is not None:
+            _refuse_unreadable_or_long(fp, max_seconds)
         if not fp["frames"]:
             # Degraded, but not silently: without ffmpeg only byte-identical
             # re-uploads dedupe. Never a wrong match, just fewer matches.
@@ -547,9 +553,103 @@ def _ingest_upload(tmp_path: str, http: Request) -> DispatchResponse:
             return DispatchResponse(clip_id=existing["clip_id"],
                                     job_id=existing["job_id"], deduplicated=True)
 
-        return _store_and_dispatch(tmp_path, uuid.uuid4().hex, fp, http)
+        return _store_and_dispatch(tmp_path, clip_id or uuid.uuid4().hex, fp, http, charged=charged)
     finally:
         os.unlink(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Direct upload: browser -> R2 (presigned PUT) -> POST /clips/finalize.
+#
+# A body through the Worker is capped at 100 MB by Cloudflare, and a 3-minute
+# phone video is 225-380 MB. So a big file goes straight to R2, and finalize
+# takes it from there into the very same path as POST /clips (_ingest_upload:
+# fingerprint, quarantine, dedupe, the rate-limit charge, store, dispatch), so
+# every rule an upload obeys, this obeys. With R2 not configured there is no
+# direct door (404) and the web sends the file the old way.
+# ---------------------------------------------------------------------------
+
+# The largest clip finalize takes in (apps/web lib/submit.ts MAX_DIRECT_BYTES).
+MAX_DIRECT_UPLOAD_BYTES = 500 * 1024 * 1024
+DIRECT_UPLOAD_TTL_S = 3600
+_HEX32 = set("0123456789abcdef")
+
+
+class DirectUploadRequest(BaseModel):
+    bytes: int  # the file's exact size: signed into the PUT, so R2 takes no other
+
+
+class DirectUpload(BaseModel):
+    clip_id: str
+    upload_url: str
+    max_bytes: int
+
+
+class FinalizeRequest(BaseModel):
+    clip_id: str
+
+
+def _refuse_unreadable_or_long(fp: dict, max_seconds: float) -> None:
+    """ffprobe's answer, before any GPU: a file it cannot read as a video, or a
+    clip over the cap, is refused in job-status's error shape (like a link)."""
+    seconds = fp.get("duration_s")
+    if seconds is None and fingerprint.probe_available():
+        raise _refuse(ingest.FetchRefused(
+            "not_a_video", "That file is not a video we can read. Try exporting it again as an MP4.", False))
+    if seconds is not None and seconds > max_seconds + 0.5:
+        raise _refuse(ingest.FetchRefused(
+            "clip_too_long", f"That video is {int(seconds)} seconds. Up to {int(max_seconds)} works -- "
+            "trim it to the part you want to learn and upload that.", False))
+
+
+@app.post("/clips/direct", response_model=DirectUpload)
+def start_direct_upload(request: DirectUploadRequest, http: Request) -> DirectUpload:
+    """A presigned PUT for exactly `request.bytes` bytes (R2 refuses any other
+    length with 403, measured 2026-11-28), and a dispatch charged now, not at
+    finalize: the URL is what costs us storage, so minting one in a loop runs
+    into the same per-IP and global caps as starting lessons. An upload that
+    is never finalized keeps its charge (and the lifecycle rule reaps it); a
+    finalize that dedupes onto an existing lesson is not refunded.
+    ponytail: charged as a 'dispatch' so no new events name (and no analytics
+    view migration); job_finished's wall_s for these jobs then includes the
+    upload time."""
+    if not storage.enabled():
+        raise HTTPException(404, "Direct upload is not available.")
+    if request.bytes <= 0:
+        raise HTTPException(422, "That file is empty.")
+    if request.bytes > MAX_DIRECT_UPLOAD_BYTES:
+        raise HTTPException(413, "Clip is too large.")
+    clip_id = uuid.uuid4().hex
+    _limited(http, charge_as=(f"job_{clip_id}", clip_id))
+    return DirectUpload(clip_id=clip_id, max_bytes=MAX_DIRECT_UPLOAD_BYTES,
+                        upload_url=storage.upload_url(storage.incoming_key(clip_id), request.bytes,
+                                                      DIRECT_UPLOAD_TTL_S))
+
+
+@app.post("/clips/finalize", response_model=DispatchResponse)
+def finalize_direct_upload(request: FinalizeRequest, http: Request) -> DispatchResponse:
+    clip_id = request.clip_id
+    if not storage.enabled() or len(clip_id) != 32 or not set(clip_id) <= _HEX32:
+        raise HTTPException(404, "That upload is not there. Send the clip again.")
+    key = storage.incoming_key(clip_id)
+    size = storage.size(key)
+    if size is None:
+        raise HTTPException(404, "That upload is not there. Send the clip again.")
+    tmp_path = None
+    try:
+        _refuse_if_removed(clip_id)
+        if size > MAX_DIRECT_UPLOAD_BYTES:
+            raise HTTPException(413, "Clip is too large.")
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
+            tmp_path = tmp.name
+        storage.client().download_file(storage.bucket(), key, tmp_path)
+    except BaseException:
+        if tmp_path:
+            os.unlink(tmp_path)
+        raise
+    finally:
+        storage.delete(key)  # taken in or refused, it is not kept here
+    return _ingest_upload(tmp_path, http, clip_id=clip_id, max_seconds=ingest.MAX_CLIP_SECONDS, charged=True)
 
 
 # ---------------------------------------------------------------------------
@@ -840,7 +940,10 @@ def _with_early_counts(doc: dict, job_id: str) -> dict:
 # hence EXPORT_GIVE_UP_S.
 EXPORT_STAGE = "Building the 3D body file"
 # modal_app.EXPORT_TIMEOUT_S (600) + room for a CPU container to be scheduled.
-EXPORT_STALE_S = 600 + 120
+# A longer clip's export runs longer (modal_app.export_timeout_s): run_clip
+# records that call's timeout as `export_timeout`, and the waits scale with it.
+_EXPORT_SCHEDULE_S = 120
+EXPORT_STALE_S = 600 + _EXPORT_SCHEDULE_S
 EXPORT_GIVE_UP_S = 3 * EXPORT_STALE_S
 _EXPORT_RECHECK_S = 60.0
 # (job_id, retry_count) -> {"since": export spawn time, "call": its id or None,
@@ -864,7 +967,8 @@ def _fail_dead_export(doc: dict, job_id: str) -> dict:
     if doc["state"] != "processing" or doc["stage_message"] != EXPORT_STAGE:
         return doc
     now = time.time()
-    w = _EXPORT_WATCH.setdefault((job_id, doc["retry_count"]), {"since": now, "call": None, "next": now})
+    w = _EXPORT_WATCH.setdefault((job_id, doc["retry_count"]),
+                                 {"since": now, "call": None, "next": now, "stale": EXPORT_STALE_S})
     if now < w["next"]:
         return doc
     if w["call"] is None:
@@ -875,7 +979,8 @@ def _fail_dead_export(doc: dict, job_id: str) -> dict:
             rec = {}
         if rec.get("export") and rec.get("retry_count") == doc["retry_count"]:
             w["call"], w["since"] = rec["export"], rec.get("export_at") or w["since"]
-    due = w["since"] + EXPORT_STALE_S
+            w["stale"] = max(EXPORT_STALE_S, (rec.get("export_timeout") or 0) + _EXPORT_SCHEDULE_S)
+    due = w["since"] + w["stale"]
     if now < due:
         w["next"] = due if w["call"] else now + _EXPORT_RECHECK_S
         return doc
@@ -884,7 +989,7 @@ def _fail_dead_export(doc: dict, job_id: str) -> dict:
     # write and the spawn): time alone, which is already past export's timeout.
     # A call Modal still calls running past EXPORT_GIVE_UP_S is given up on too:
     # a crash-looping container is restarted, and reported running, for longer.
-    if w["call"] and now < w["since"] + EXPORT_GIVE_UP_S and not _export_call_dead(w["call"]):
+    if w["call"] and now < w["since"] + 3 * w["stale"] and not _export_call_dead(w["call"]):
         return doc
     # A removed lesson stays 410; it never turns into a retryable failure.
     _refuse_if_removed(_clip_id_for(job_id))
@@ -1103,7 +1208,7 @@ def _stored_result(job_id: str, clip_id: str) -> Optional[bytes]:
 
 
 def _validate_stored(stored: bytes, job_id: str, key: tuple[str, str, str]) -> bytes:
-    doc = json.loads(gzip.decompress(stored))
+    doc = motion_result.load_doc(stored)
     stamped = doc.get("job_id") != job_id
     if stamped:
         # Written by whichever job first reconstructed this clip; a deduplicated
@@ -1114,7 +1219,7 @@ def _validate_stored(stored: bytes, job_id: str, key: tuple[str, str, str]) -> b
     if not result.valid:
         raise HTTPException(500, f"Stored MotionResult failed contract validation: {result.errors}")
     if stamped:
-        return gzip.compress(json.dumps(doc, separators=(",", ":")).encode(), 6)
+        return motion_result.dump_doc(doc)
     _VALID_STORED.add(key)
     return stored
 
@@ -1726,7 +1831,7 @@ def _stored_doc(clip_id: str) -> dict:
         or _volume_read_bytes(results_volume, f"/{clip_id}.motion-result.json.gz")
     if stored is None:
         raise HTTPException(409, "This lesson has no stored MotionResult to correct.")
-    return json.loads(gzip.decompress(stored))
+    return motion_result.load_doc(stored)
 
 
 def _republish_counts(clip_id: str, doc: dict, proposed_counts: dict) -> None:
@@ -1743,7 +1848,7 @@ def _republish_counts(clip_id: str, doc: dict, proposed_counts: dict) -> None:
         check = validate_motion_result(doc)
     if not check.valid:
         raise HTTPException(500, f"Corrected MotionResult failed contract validation: {check.errors[:5]}")
-    gz = gzip.compress(json.dumps(doc, separators=(",", ":")).encode(), 6)
+    gz = motion_result.dump_doc(doc)
 
     _refuse_if_removed(clip_id)
     _volume_write_bytes(f"/{clip_id}.motion-result.json.gz", gz)
