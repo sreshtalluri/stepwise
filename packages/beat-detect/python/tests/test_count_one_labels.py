@@ -50,7 +50,8 @@ def _replay(monkeypatch, tmp_path, clip):
     beats = np.asarray(rec["beats"], float)
     probs = np.zeros((2, int(beats.max() * 50) + 3))
     probs[:, np.round(beats * 50).astype(int)] = rec["down_probs"]
-    monkeypatch.setattr(propose, "_track_beats", lambda y, sr: (beats, np.asarray(rec["downbeats"], float), probs))
+    monkeypatch.setattr(propose, "_track_beats",
+                        lambda y, sr, downbeat_ckpts=(): (beats, np.asarray(rec["downbeats"], float), probs))
     # Recorded per beat; the grid fit may hand back a subset.
     monkeypatch.setattr(propose, "_beat_accents", lambda y, sr, b: np.asarray(rec["accents"], float)[
         np.abs(beats[None, :] - np.asarray(b)[:, None]).argmin(1)])

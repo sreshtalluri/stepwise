@@ -8,8 +8,9 @@ ambiguity so a UI (built later, not here) can let a human overrule it.
 feeds a *starting point* for; manual tap-in always wins.
 
 Beats: Beat This! (`beat-this`, MIT code and weights), CPU, final0. Count 1:
-the bar phase in final0's and small0's averaged downbeat probabilities; a kick
-(low-band accent, via librosa, ISC) only orders the alternates. See README.
+the bar phase in a set of checkpoints' averaged downbeat probabilities
+(`_DOWNBEAT_VARIANTS`; default final2+small2, see docs/research/downbeat-bench.md);
+a kick (low-band accent, via librosa, ISC) only orders the alternates. See README.
 """
 
 from __future__ import annotations
@@ -29,6 +30,27 @@ _AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
 # Typical dance-practice tempo band. Outside this range, half/double-time
 # confusion is the most likely explanation (per A5), not a genuinely fast/slow track.
 _PLAUSIBLE_BPM = (70, 180)
+
+# Which Beat This! checkpoints' downbeat probabilities feed `_count_one`'s
+# bar-phase vote, averaged. final0 is always loaded anyway (it tracks the
+# beats); the others are extra downbeat-only opinions on its spectrogram.
+# docs/research/downbeat-bench.md (ensemble table): on the 100-clip GTZAN
+# set, final2+small2 beats final0+small0 on downbeat F (0.70 vs 0.67) and bar
+# accuracy (0.69 vs 0.65) with no change to beat F or tempo, and the same
+# holds on the disco/hiphop/pop/reggae subset closest to our own clips
+# (downbeat F 0.90 vs 0.87, bar 0.90 vs 0.88) -- so it is the default here.
+# Pulling in final0+small0 too (4 checkpoints) or all six adds load time
+# without adding accuracy; see the table for the numbers. This has NOT yet
+# been confirmed on the 11 owner clips (not available on this machine) --
+# see the rerun command in docs/research/downbeat-bench.md before trusting
+# it in production over the old final0+small0 default.
+_DOWNBEAT_VARIANTS: dict[str, tuple[str, ...]] = {
+    "final0+small0": ("final0", "small0"),
+    "final2+small2": ("final2", "small2"),
+    "final0+final2+small0+small2": ("final0", "final2", "small0", "small2"),
+    "all6": ("final0", "final1", "final2", "small0", "small1", "small2"),
+}
+_DEFAULT_DOWNBEAT_VARIANT = "final2+small2"
 
 
 @dataclass
@@ -114,28 +136,40 @@ def _extract_audio(source: Path) -> Path:
 
 
 @lru_cache(maxsize=1)
-def _beat_this():
-    """Beat This! (CPJKU, ISMIR 2024; MIT code and weights), CPU, no DBN:
-    `final0` for beats and downbeats, `small0` (8 MB) for a second downbeat
-    opinion on the same spectrogram. Loaded once per process (~1 s). Both
-    checkpoints are baked into the Modal image at build time; anywhere else,
-    torch.hub fetches them once into ~/.cache/torch/hub/checkpoints."""
-    from beat_this.inference import Audio2Beats, Spect2Frames  # torch: imported only when used
+def _beat_tracker():
+    """Beat This! final0 (CPJKU, ISMIR 2024; MIT code and weights), CPU, no
+    DBN: beats and the first downbeat opinion. Loaded once per process
+    (~1 s). Baked into the Modal image at build time; anywhere else,
+    torch.hub fetches it once into ~/.cache/torch/hub/checkpoints."""
+    from beat_this.inference import Audio2Beats  # torch: imported only when used
 
-    return Audio2Beats("final0", device="cpu", dbn=False), Spect2Frames("small0", device="cpu")
+    return Audio2Beats("final0", device="cpu", dbn=False)
 
 
-def _track_beats(y: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+@lru_cache(maxsize=None)
+def _downbeat_head(ckpt: str):
+    """A second (or third, ...) downbeat opinion, run on final0's
+    spectrogram. Loaded once per process per checkpoint."""
+    from beat_this.inference import Spect2Frames
+
+    return Spect2Frames(ckpt, device="cpu")
+
+
+def _track_beats(
+    y: np.ndarray, sr: int, downbeat_ckpts: tuple[str, ...] = _DOWNBEAT_VARIANTS[_DEFAULT_DOWNBEAT_VARIANT],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(beat times, downbeat times, downbeat probabilities). The last is
-    (2, frames) at 50 fps: final0's and small0's sigmoid downbeat logits.
-    Tests replace this with recorded model output so they stay fast and offline."""
+    (len(downbeat_ckpts), frames) at 50 fps: each checkpoint's sigmoid
+    downbeat logits on final0's beats/spectrogram. Tests replace this with
+    recorded model output so they stay fast and offline."""
     import torch
 
-    final0, small0 = _beat_this()
+    final0 = _beat_tracker()
     spect = final0.signal2spect(y, sr)
     beat, down = final0.spect2frames(spect)
     beats, downbeats = final0.frames2beats(beat, down)
-    probs = torch.sigmoid(torch.stack([down, small0(spect)[1]])).numpy()
+    logits = [down if ckpt == "final0" else _downbeat_head(ckpt)(spect)[1] for ckpt in downbeat_ckpts]
+    probs = torch.sigmoid(torch.stack(logits)).numpy()
     return np.asarray(beats, float), np.asarray(downbeats, float), probs
 
 
@@ -245,11 +279,18 @@ def _count_total(count_one_s: float, seconds_per_count: float, clip_duration_s: 
     return max(1, int((clip_duration_s - count_one_s) // seconds_per_count) + 1)
 
 
-def propose_grid(source: str | Path, *, clip_duration_s: float | None = None) -> ProposedGrid:
+def propose_grid(
+    source: str | Path, *, clip_duration_s: float | None = None,
+    downbeat_variant: str = _DEFAULT_DOWNBEAT_VARIANT,
+) -> ProposedGrid:
     """Propose a beat grid for a clip. `source` may be a video (audio is
     extracted via ffmpeg) or an audio file directly. `clip_duration_s`, if
     given, fills in `count_total`; without it the field is left None (same
-    reasoning as `endS` in core.ts — the caller owns the clip's true end)."""
+    reasoning as `endS` in core.ts — the caller owns the clip's true end).
+    `downbeat_variant` selects which checkpoints feed `_count_one`'s bar-phase
+    vote (`_DOWNBEAT_VARIANTS`)."""
+    if downbeat_variant not in _DOWNBEAT_VARIANTS:
+        raise ValueError(f"unknown downbeat_variant {downbeat_variant!r}; choose one of {sorted(_DOWNBEAT_VARIANTS)}")
     source = Path(source)
     audio_path = source if source.suffix.lower() in _AUDIO_EXTS else _extract_audio(source)
     try:
@@ -260,7 +301,7 @@ def propose_grid(source: str | Path, *, clip_duration_s: float | None = None) ->
 
     warnings: list[str] = []
     count_one_alternates: list[CountOneAlternate] = []
-    beat_times, downbeat_times, down_probs = _track_beats(y, sr)
+    beat_times, downbeat_times, down_probs = _track_beats(y, sr, _DOWNBEAT_VARIANTS[downbeat_variant])
 
     if len(beat_times) < 4:
         warnings.append(f"only {len(beat_times)} beats detected; grid is a low-confidence guess")
