@@ -65,10 +65,9 @@ def test_cap_turns_the_rest_into_extras_not_a_refusal():
 
 
 def test_a_waiting_battler_is_main_but_a_still_bystander_is_not():
-    """Briefly still is not a spectator when you are one of the two biggest,
-    most present people; the score still has to say you matter."""
+    """Moderate motion from a second participant stays visible."""
     people = {1: person(200, 300, 500, 0.06),
-              2: person(400, 310, 480, 0.033)}  # waits his turn: 0.066 /s, under STILL_MOTION
+              2: person(400, 310, 480, 0.033)}
     for i in range(10):
         people[10 + i] = person(30 + i * 50, 200, 200, 0.003)
     main, extra, d = run(people)
@@ -76,12 +75,12 @@ def test_a_waiting_battler_is_main_but_a_still_bystander_is_not():
     # A parent standing still beside a solo: as big and present, but barely moving.
     main, _, d = run({1: person(200, 300, 500, 0.06), 2: person(420, 300, 500, 0.003)})
     assert main == [1]
-    assert next(x for x in d if x["track"] == 2)["reason"] == "background"
+    assert next(x for x in d if x["track"] == 2)["reason"] == "not_dancing"
 
 
-def test_a_still_solo_is_still_kept():
+def test_a_still_solo_is_not_counted():
     main, extra, _ = run({1: person(288, 300, 500, 0.0)})
-    assert main == [1] and extra == []
+    assert main == [] and extra == [1]
 
 
 def test_no_tracks():

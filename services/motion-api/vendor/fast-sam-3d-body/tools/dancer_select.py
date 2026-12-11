@@ -1,65 +1,52 @@
 # Not part of upstream Fast-SAM-3D-Body -- see PROVENANCE.md.
-"""Which of the clean tracks are the clip's MAIN dancers. Runs after
-track_hygiene.clean_tracks, still in pass 1, before any GPU time.
+"""Find active performers after track hygiene, before 3D reconstruction.
 
-clean_tracks answers "is this a real, lasting body?". A crowd around a battle
-circle, a gym-goer walking behind a solo, the opponent waiting his turn: all
-real, lasting bodies, none of them the dance. This stage answers "is this
-person the dance?" with what pass 1 already has -- boxes and 2D keypoints.
-
-Per track (measured on solo-01/02/07, group-synced-01, a dance-class video,
-a street show and a battle, 2026-11-28 -- see the research note):
-
-- motion: median speed of the keypoints RELATIVE TO THE TRACK'S OWN BOX, in
-  box heights per second, over half a second. Box-relative, so a camera pan
-  or zoom moves nobody. Measured: still/seated crowd 0.02-0.06, a dancer
-  0.12-0.24, a battler waiting his turn 0.07-0.085, a gesturing spectator
-  up to ~0.11 (left to the score: small and off-centre).
-- presence: share of the clip's frames the track is seen in.
-- size: median box height relative to the tallest track.
-- centrality: 1 at the frame's vertical centre line, 0 at either edge.
-- kpt: median keypoint confidence -- the false-positive floor.
-
-score = presence x size x min(1, motion / best motion) x (0.5 + 0.5 centrality).
-Main = score >= REL_CUT x best, up to MAX_MAIN, after the floors below. The
-rest are EXTRAS: never reconstructed, but logged in performance.json and kept
-in `{clip_id}.extras.json.gz` (milestones.build_extras) so a later "show more
-people" can rebuild one without detecting again.
-
-Pure numpy, unit-tested in test_dancer_select.py.
+Box-relative keypoint travel discounts pans and zooms. Compare more than
+one interval so that a repeating move cannot look still just because the
+lag equals its period. Use sustained bursts as well as median motion so
+that trading solos or pausing for the other part can still qualify.
 """
 from __future__ import annotations
 
 import numpy as np
 
-# A track whose keypoints the detector is this unsure of is not a person
-# (median of the per-frame mean over 17 joints). Real dancers: 0.88-0.96.
 KPT_FLOOR = 0.5
-# Below this many box heights per second of box-relative keypoint motion a
-# track is standing still -- unless it is one of the STILL_EXEMPT_TOP biggest,
-# most present people (size x presence), who still have to clear REL_CUT.
-# Measured in 60 s windows: a battler waiting his turn reads 0.069 while the
-# still crowd behind him is 0.02-0.06; he is also the second-biggest person in
-# frame all minute, which no spectator is. A big still spectator next to a solo
-# is exempt too, and REL_CUT drops him (motion/best ~0.2, test_dancer_select).
-STILL_MOTION = 0.07
-STILL_EXEMPT_TOP = 2
-# Main dancers score at least this share of the best-scoring track.
-REL_CUT = 0.35
-# Hard cap on main dancers. Anyone over it becomes an extra, not a refusal.
-MAX_MAIN = 6
 KPT_MIN_SCORE = 0.3
-MOTION_LAG_S = 0.5
+STILL_MOTION = 0.07
+# Budget for *distinct routine* meshes. All active tracks remain in the
+# video and detector data. No limit on the number of people in the input.
+MAX_MESHES = 6
+
+
+def _activity(f, rel, good, fps):
+    observations = []
+    for duration in (0.30, 0.50):
+        lag = max(1, round(duration * fps))
+        j = np.searchsorted(f, f + lag)
+        i = np.flatnonzero(j < len(f))
+        i = i[f[j[i]] == f[i] + lag]
+        dest = j[i]
+        ok = good[i] & good[dest]
+        valid = ok.sum(axis=1)
+        delta = np.minimum(0.6, np.linalg.norm(rel[dest] - rel[i], axis=-1))
+        d = np.where(ok, delta, 0).sum(axis=1) / np.maximum(valid, 1)
+        # Shorter lags have a higher jitter floor. Compare displacement in
+        # half-second units for a common stationary threshold.
+        observations.append(d[valid >= 4] * 2.0)
+    motion = np.concatenate(observations)
+    if not motion.size:
+        return 0.0
+    return float(max(np.median(motion), 0.65 * np.quantile(motion, 0.80)))
 
 
 def track_features(raw_detections: list, track_ids, fps: float, frame_w: float) -> dict[int, dict]:
-    want = {int(t) for t in track_ids}
-    rows: dict[int, list] = {t: [] for t in want}
+    rows: dict[int, list] = {int(t): [] for t in track_ids}
     for i, det in enumerate(raw_detections):
-        for box, kps, tid in zip(det["boxes"], det["keypoints"], np.asarray(det["track_ids"]).tolist()):
-            if int(tid) in want:
-                rows[int(tid)].append((i, np.asarray(box, np.float64), np.asarray(kps, np.float64)))
+        for box, kps, tid in zip(det["boxes"], det["keypoints"], det["track_ids"]):
+            if tid in rows:
+                rows[tid].append((i, box, kps))
     n = max(1, len(raw_detections))
+    w = max(1, frame_w)
     out = {}
     for tid, r in rows.items():
         if not r:
@@ -68,65 +55,57 @@ def track_features(raw_detections: list, track_ids, fps: float, frame_w: float) 
         b = np.stack([x[1] for x in r])
         k = np.stack([x[2] for x in r])
         h = np.maximum(1e-6, b[:, 3] - b[:, 1])
-        c = np.stack([(b[:, 0] + b[:, 2]) / 2, (b[:, 1] + b[:, 3]) / 2], 1)
+        c = (b[:, :2] + b[:, 2:4]) / 2
         rel = (k[:, :, :2] - c[:, None]) / h[:, None, None]
         conf = k[:, :, 2] if k.shape[-1] >= 3 else np.ones(k.shape[:2])
-        ok = conf >= KPT_MIN_SCORE
-        # Displacement over MOTION_LAG_S, not frame to frame: detector jitter
-        # (~1% of box height per frame) does not add up over half a second,
-        # a limb does. At lag 1 frame jitter alone reads as ~0.2 /s, a still
-        # crowd scored like a slow dancer.
-        lag = max(1, round(MOTION_LAG_S * fps))
-        at = {fi: j for j, fi in enumerate(f.tolist())}
-        per = []
-        for j, fi in enumerate(f.tolist()):
-            j2 = at.get(fi + lag)
-            if j2 is None:
-                continue
-            m = ok[j] & ok[j2]
-            if m.sum() >= 4:
-                per.append(float(np.linalg.norm(rel[j2, m] - rel[j, m], axis=1).mean()) * fps / lag)
+        ok = (conf >= KPT_MIN_SCORE) & np.isfinite(rel).all(axis=-1)
+        # A passing track travels nearly linearly from edge to edge, often
+        # in just a few seconds. Dancers switching positions tend to return.
+        x = c[:, 0] / w
+        traverse = (len(x) > 3 and abs(x[-1] - x[0]) > 0.65
+                    and abs(np.corrcoef(x, f)[0, 1]) > 0.97)
         out[tid] = {
             "frames": len(f),
             "presence": len(f) / n,
             "height": float(np.median(h)),
-            "centrality": float(np.median(1 - np.abs(c[:, 0] - frame_w / 2) / (frame_w / 2))),
-            "motion": float(np.median(per)) if per else 0.0,
+            "centrality": float(np.median(1 - np.abs(x - 0.5) * 2)),
+            "motion": _activity(f, rel, ok, fps),
             "kpt": float(np.median(conf.mean(1))),
+            "passing": bool(traverse),
         }
     return out
 
 
 def select_dancers(raw_detections: list, track_ids, fps: float, frame_w: float,
-                   max_main: int = MAX_MAIN) -> tuple[list[int], list[int], list[dict]]:
-    """Returns (main_ids, extra_ids, decisions). Never returns no main dancer
-    when track_ids is non-empty: the best-scoring track always stays."""
+                   max_main: int | None = None) -> tuple[list[int], list[int], list[dict]]:
+    """Return active ids, excluded ids and decisions in representative order."""
     feats = track_features(raw_detections, track_ids, fps, frame_w)
-    if not feats:
-        return [], [], []
-    tallest = max(x["height"] for x in feats.values())
-    fastest = max(x["motion"] for x in feats.values()) or 1e-6
+    tallest = max([1, *(x["height"] for x in feats.values() if x["kpt"] >= KPT_FLOOR)])
     for x in feats.values():
-        x["score"] = (x["presence"] * x["height"] / tallest * min(1.0, x["motion"] / fastest)
-                      * (0.5 + 0.5 * x["centrality"]))
-    # Confident tracks first, so a ghost never becomes the one track that is always kept.
-    order = sorted(feats, key=lambda t: (feats[t]["kpt"] < KPT_FLOOR, -feats[t]["score"]))
-    best = order[0]
-    big = sorted((t for t in feats if feats[t]["kpt"] >= KPT_FLOOR),
-                 key=lambda t: -feats[t]["presence"] * feats[t]["height"])[:STILL_EXEMPT_TOP]
+        size = x["height"] / tallest
+        # Saturate motion for expressive dancers. Visibility, body size and
+        # tracking quality matter more for instruction than raw speed.
+        x["score"] = (x["presence"] * size * x["kpt"]
+                      * min(1, x["motion"] / 0.125) * (0.65 + 0.35 * x["centrality"]))
+    order = sorted(feats, key=lambda t: (-feats[t]["score"], t))
     main, extra, decisions = [], [], []
     for tid in order:
         x = feats[tid]
+        size = x["height"] / tallest
         why = None
-        if tid == best:
-            pass
-        elif x["kpt"] < KPT_FLOOR:
+        if x["kpt"] < KPT_FLOOR or not np.isfinite(x["score"]):
             why = "low_confidence"
-        elif x["motion"] < STILL_MOTION and tid not in big:
+        elif x["motion"] < STILL_MOTION:
             why = "not_dancing"
-        elif x["score"] < REL_CUT * feats[best]["score"]:
+        elif x["passing"] and (x["presence"] < 0.65 or x["motion"] < 0.12):
+            why = "passing"
+        elif (x["frames"] < min(len(raw_detections) * 0.5, 1.25 * fps)
+              or (x["presence"] < 0.25 and x["kpt"] < 0.8)
+              or (size < 0.55 and x["motion"] < 0.115)):
             why = "background"
-        elif len(main) >= max_main:
+        elif main and x["score"] < 0.19 * feats[main[0]]["score"]:
+            why = "background"
+        elif max_main is not None and len(main) >= max_main:
             why = "over_cap"
         (extra if why else main).append(tid)
         decisions.append({"track": tid, "action": "extra" if why else "main", "reason": why,

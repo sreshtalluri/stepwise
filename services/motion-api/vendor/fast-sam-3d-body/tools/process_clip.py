@@ -1,19 +1,10 @@
 # Not part of upstream Fast-SAM-3D-Body -- see PROVENANCE.md.
 """Frame-by-frame clip pipeline: ffmpeg -> RTMO+ByteTrack -> SAM3DBodyEstimator.
 
-Runs inside cv_image (Modal stage 5). Single-front-static camera. Per the
-2026-09-18 scope revision (docs/PRD.md section 5), multiple dancers ARE in
-the MVP: every MAIN dancer gets full SAM 3D Body reconstruction, up to
-dancer_select.MAX_MAIN. Everyone else in frame -- a crowd, a passer-by, the
-opponent waiting his turn, dancer seven of a class -- is an extra
-(tools/dancer_select.py): not reconstructed, kept for "show more people". No
-clip is refused for having too many people any more.
-Cost is linear per dancer (no cross-dancer motion-correlation shortcut --
-considered and rejected, see docs/GATE-REPORT.md's W8 addendum). What stays
-out of scope here is cross-dancer consensus/identity-swap correction -- this
-file hands back per-track data as-is, including through a track-id
-discontinuity at a crossing; that is Milestone A+ (Kalman/suppression chain)
-territory, not gate scope.
+Detect every track, exclude spectators and compare active motion. Publish
+2D motion for all active dancers. Reconstruct up to one representative per
+routine within the mesh budget. Never copy a representative's motion onto
+another person or claim an absent pose.
 
 Output: one npz per clip with per-frame MHR parameters, keyed by the
 normalized sample time (docs/PRD.md section 6: sample_times_s, not just a
@@ -38,6 +29,10 @@ import numpy as np
 # longest), so a clip with a dancer keeps one. Every other track has to clear
 # track_hygiene's presence rules, which are far stricter than this.
 CONFIDENT_MIN_FRAMES = 5
+
+class NoDancerFound(Exception):
+    """No active, confidently tracked performer to reconstruct."""
+
 
 StageCallback = Optional[Callable[..., None]]
 """(stage, plain_language_message, progress_fraction_or_None, **milestones) -> None.
@@ -171,13 +166,9 @@ def process_clip(
     1. Detection-only pass (cheap: RTMO+ByteTrack, no SAM 3D Body). Decides
        which track ids are real bodies (tools/track_hygiene.py: fragments of
        one body stitched into one id, blips and reflections dropped), then
-       which of those are the MAIN dancers (tools/dancer_select.py); the rest
-       are extras, handed to `on_detections` and never reconstructed.
-    2. Reconstruction pass: full SAM 3D Body reconstruction for every
-       confidently-tracked dancer (docs/PRD.md section 5's multi-dancer MVP).
-       A track that never became "confident" still gets its raw detection
-       recorded (for the detector-overlay deliverable) but is not reconstructed
-       -- cheap noise doesn't cost GPU time.
+       which are active and which are doing the same routine.
+    2. Reconstruction pass for representatives. Everyone active remains
+       individually selectable on video via the detections sidecar.
 
     Returns a dict of numpy arrays. per_frame[i] is a {track_id: person_dict}
     mapping (empty dict, not None, for frames with zero detections -- a
@@ -199,7 +190,8 @@ def process_clip(
     from tools.skeleton_constraints import constrain_clip  # branch: bone-constraints
     from tools.hand_crops import annotate_clip  # branch: hands
     from tools.track_hygiene import clean_tracks
-    from tools.dancer_select import select_dancers
+    from tools.choreography import group_routines
+    from tools.dancer_select import MAX_MESHES, select_dancers
 
     _emit(on_progress, "loading", "Loading the motion model", 0.0)
     # A warm container (modal_app.Reconstructor) hands both in, loaded once;
@@ -249,12 +241,11 @@ def process_clip(
     dancer_ids, hygiene = clean_tracks(raw_detections, fps, min_frames=CONFIDENT_MIN_FRAMES)
     for d in hygiene:
         print(f"  track hygiene: {d}")
-    # Main dancers only, capped at dancer_select.MAX_MAIN: the rest are extras.
-    dancer_ids, extra_ids, selection = select_dancers(raw_detections, dancer_ids, fps, frame_width)
-    for d in selection:
-        print(f"  dancer selection: {d}")
-    confident_track_ids = set(dancer_ids)
-    print(f"{len(dancer_ids)} main dancer(s): {dancer_ids}, {len(extra_ids)} extra(s)")
+    active, _, selection = select_dancers(raw_detections, dancer_ids, fps, frame_width)
+    ranked = [d["track"] for d in selection if d["action"] == "main"]
+    routines = group_routines(raw_detections, ranked, fps)
+    confident_track_ids = {g["lead"] for g in routines[:MAX_MESHES]}
+    print(f"{len(active)} active, {len(routines)} routines, {len(confident_track_ids)} meshes")
 
     # Pass 1's answer, handed out before the long pass starts, so the processing
     # screen can draw the detector's skeleton and say how many dancers it found.
@@ -264,10 +255,14 @@ def process_clip(
             "sample_times_s": sample_times_s,
             "raw_detections": raw_detections,
             "confident_track_ids": sorted(confident_track_ids),
-            "extra_track_ids": extra_ids,
+            "active_track_ids": active,
+            "routines": routines,
             "frame_width": frame_width,
             "frame_height": frame_height,
         })
+
+    if not confident_track_ids:
+        raise NoDancerFound()
 
     # ---- Pass 2: full reconstruction, confidently-tracked dancers only ----
     if hasattr(model, "result"):  # a Future from the container's background load
@@ -296,7 +291,7 @@ def process_clip(
         imgs = [cv2.imread(str(frame_files[i])) for i in group]
         if len(group) == 1:
             # Every confidently-tracked dancer of the frame, not just one
-            # (docs/PRD.md section 5, capped at MAX_MAIN above), in one call:
+            # (docs/PRD.md section 5, capped at MAX_MESHES above), in one call:
             # SAM 3D Body runs per crop, so this is N crops in one batch, not N
             # calls. Cost is linear in N, not free -- measure per-clip cost/fps
             # here, don't assume it from the solo case.
@@ -412,7 +407,8 @@ def process_clip(
     return {
         "refused": False,
         "track_hygiene": hygiene,  # stitched/dropped decisions, for the performance record
-        "dancer_selection": selection,  # main/extra decisions, same record
+        "dancer_selection": selection,
+        "routines": routines,
         "bone_length_report": bone_report,
         "crop_report": crop_report,
         "sample_times_s": np.array(sample_times_s, dtype=np.float64),

@@ -21,11 +21,11 @@ Two things the processing screen uses to make the wait useful:
 
    where each `frame` is null (the dancer was not detected in that sample) or a
    list of 17 COCO keypoints, each [x, y] or null when the detector's own score
-   for it was below MIN_SCORE. Only confidently-tracked dancers are kept, the
-   same set pass 2 reconstructs, so a one-frame false detection never gets a
-   skeleton. ~60 KB per dancer for a 60 s clip.
+   for it was below MIN_SCORE. Only active dancers are kept. Optional routines group
+   dancers by trajectory, with a lead and a list of member ids. The lead
+   might have a 3D mesh. Each member has their own actual 2D points.
 
-3. `build_extras(...)`: `{clip_id}.extras.json.gz`, everyone pass 1 kept as a
+3. Legacy `build_extras(...)` (no longer published for new lessons): `{clip_id}.extras.json.gz`, everyone pass 1 kept as a
    real body who is NOT a main dancer (tools/dancer_select.py: a crowd, a
    passer-by, the opponent waiting his turn). Pipeline-internal, read by
    nothing yet: it is what a later "show more people" needs to reconstruct one
@@ -63,7 +63,8 @@ def counts_milestone(grid: dict | None) -> dict | None:
 
 
 def build_detections(sample_times_s, raw_detections, confident_track_ids,
-                     frame_width: int, frame_height: int, target_fps: float = TARGET_FPS) -> dict:
+                     frame_width: int, frame_height: int, target_fps: float = TARGET_FPS,
+                     *, routines: list[dict] | None = None) -> dict:
     times = [float(t) for t in sample_times_s]
     src_fps = (len(times) - 1) / max(1e-6, times[-1] - times[0]) if len(times) > 1 else target_fps
     step = max(1, round(src_fps / target_fps))
@@ -89,6 +90,7 @@ def build_detections(sample_times_s, raw_detections, confident_track_ids,
         "height": frame_height,
         "times": [round(times[i], 3) for i in idx],
         "dancers": [{"id": tid, "points": dancers[tid]} for tid in ids],
+        **({"routines": routines} if routines is not None else {}),
     }
 
 

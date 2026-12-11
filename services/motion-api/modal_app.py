@@ -554,7 +554,6 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     sidecar after the detection pass, so the processing screen can show real
     intermediate results instead of a spinner.
     """
-    import gzip
     import json
     import os
     import resource
@@ -565,11 +564,11 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     import modal as _modal
 
     sys.path.insert(0, "/app/fast-sam-3d-body")
-    from tools.process_clip import process_clip, save_clip_result
+    from tools.process_clip import NoDancerFound, process_clip, save_clip_result
     sys.path.insert(0, "/app")
     import observability
     import retention
-    from milestones import build_detections, build_extras, counts_milestone
+    from milestones import build_detections, counts_milestone
 
     job_id = job_id or f"job_{clip_id}_{int(time.time())}"
     # Before every durable write: a removal raises retention.Removed here and
@@ -623,16 +622,17 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
         # Best-effort: a sidecar that fails to write costs the overlay, never the job.
         guard()  # outside the try below: a removal stops the job, not just the sidecar
         try:
-            doc = build_detections(d["sample_times_s"], d["raw_detections"],
-                                   d["confident_track_ids"], d["frame_width"], d["frame_height"])
+            # Limit transfer on a phone for large casts while retaining every
+            # active dancer. Never publish an excluded spectator's keypoints.
+            density = len(d["active_track_ids"]) * len(d["sample_times_s"])
+            doc = build_detections(
+                d["sample_times_s"], d["raw_detections"], d["active_track_ids"],
+                d["frame_width"], d["frame_height"], routines=d["routines"],
+                target_fps=max(3.0, 15 * min(1, 16_000 / max(density, 1))),
+            )
             with open(f"{RESULTS_DIR}/{clip_id}.detections.json", "w") as f:
                 json.dump(doc, f, separators=(",", ":"))
-            milestones["dancers"] = len(d["confident_track_ids"])
-            if d["extra_track_ids"]:
-                doc = build_extras(d["sample_times_s"], d["raw_detections"], d["extra_track_ids"],
-                                   d["frame_width"], d["frame_height"])
-                with gzip.open(f"{RESULTS_DIR}/{clip_id}.extras.json.gz", "wt") as f:
-                    json.dump(doc, f, separators=(",", ":"))
+            milestones["dancers"] = len(doc["dancers"])
         except Exception as e:  # noqa: BLE001
             print(f"[detections] {clip_id}: sidecar not written ({type(e).__name__}: {e})")
 
@@ -669,13 +669,19 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
             detector=detector,
             model=model,
         )
+    except NoDancerFound:
+        write_status("failed", "", None, error={
+            "code": "no_dancer_found", "retryable": False,
+            "message": "We couldn't follow a dancer clearly enough for 3D. You can still practise with the video.",
+        })
+        return {"refused": True, "reason": "no_dancer_found"}
     except retention.Removed:
         raise  # not a failure: the lesson was taken down (Reconstructor._run sweeps)
     except Exception as e:  # noqa: BLE001 -- surface as a job-status failure, not a bare crash
         write_status(
             "failed", "",
             None,
-            error={"code": "pipeline_error", "message": str(e), "retryable": True},
+            error={"code": "pipeline_error", "message": "3D processing stopped. Try again.", "retryable": True},
         )
         observability.capture(e, "run_clip", stage="reconstruct", **tags)
         raise
@@ -707,6 +713,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
         # Who is a main dancer and who an extra, with the numbers behind it
         # (tools/dancer_select.py). Operator-only, like track_hygiene.
         "dancer_selection": result.get("dancer_selection", []),
+        "routines": result.get("routines", []),
         "stage_at": {k: round(v, 2) for k, v in stage_at.items()},
         # This container's peak RSS so far (a warm one has run earlier clips
         # too): what Reconstructor's `memory=` is sized against.
@@ -760,7 +767,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_th
     except Exception as e:  # noqa: BLE001 -- could not even hand over to export
         write_status(
             "failed", "", None,
-            error={"code": "export_error", "message": str(e), "retryable": True},
+            error={"code": "export_error", "message": "3D export stopped. Try again.", "retryable": True},
         )
         observability.capture(e, "run_clip", stage="export", **tags)
         raise
@@ -1620,7 +1627,7 @@ def _export_and_report(clip_id: str, job_id: str | None, retry_count: int | None
                 raise
             except Exception as e:  # noqa: BLE001 -- a real crash in the export stage, not a pipeline_error
                 _write_job_status(job_id, "failed", "", None, retry_count, clip_id=clip_id,
-                                  error={"code": "export_error", "message": str(e), "retryable": True})
+                                  error={"code": "export_error", "message": "3D export stopped. Try again.", "retryable": True})
                 observability.capture(e, "export_clip_gltf", stage="export", clip_id=clip_id,
                                       job_id=job_id, retry_count=retry_count)
                 raise

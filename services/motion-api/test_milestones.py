@@ -102,3 +102,13 @@ def test_counts_milestone_trims_the_grid_and_refuses_a_degenerate_one():
                                       "seconds_per_count": 0.5128, "confidence": 0.8}
     assert counts_milestone(None) is None
     assert counts_milestone(dict(GRID, seconds_per_count=0)) is None
+
+
+def test_groups_are_available_before_mesh_export_and_exclude_spectators():
+    routines = [{"lead": 2, "members": [2, 1]}, {"lead": 3, "members": [3]}]
+    doc = build_detections([0, 1/15], [_det([1, 2, 3, 4]), _det([1, 4])],
+                           [1, 2, 3], 400, 800, target_fps=15, routines=routines)
+    assert doc["routines"] == routines
+    assert [d["id"] for d in doc["dancers"]] == [1, 2, 3]
+    assert doc["dancers"][1]["points"][-1] is None
+    assert doc["fps"] == 15
