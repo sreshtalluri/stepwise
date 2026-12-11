@@ -1279,10 +1279,11 @@ BEAT_DETECT_DIR = os.path.join(
 #
 # Beats come from Beat This! (docs/research/downbeat-models.md): CPU-only
 # torch from PyTorch's CPU index (~200 MB wheel; PyPI's Linux wheel drags in
-# GBs of CUDA this image never uses), and the final0 (81 MB) and small0 (8 MB,
-# a second downbeat opinion) checkpoints baked in at build time so no job ever
-# fetches them from JKU's server. Import + load is ~1 s once per container,
-# then ~1-2 s of CPU per 30 s clip.
+# GBs of CUDA this image never uses), and the final0 (81 MB, beat tracking)
+# plus propose.py's default downbeat_variant's checkpoints -- final2 (81 MB)
+# and small2 (8 MB), a second downbeat opinion -- baked in at build time so
+# no job ever fetches them from JKU's server. Import + load is ~1 s once per
+# container, then a few seconds of CPU per 30 s clip (docs/research/downbeat-bench.md).
 beat_image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("torch==2.14.0", "torchaudio==2.11.0", index_url="https://download.pytorch.org/whl/cpu")
@@ -1290,7 +1291,8 @@ beat_image = (
     # early on solo-02). propose_grid runs imageio-ffmpeg's pinned 7.x build.
     .pip_install("librosa>=0.10", "numpy>=1.26", "soundfile>=0.12", "imageio-ffmpeg==0.6.0",
                  "beat-this==1.1.0", "boto3")
-    .run_commands("python -c \"from beat_this.inference import load_model; load_model('final0'); load_model('small0')\"")
+    .run_commands("python -c \"from beat_this.inference import load_model; "
+                  "load_model('final0'); load_model('final2'); load_model('small2')\"")
     .add_local_dir(BEAT_DETECT_DIR, remote_path="/app/beat_detect")
     .add_local_file(os.path.join(os.path.dirname(__file__), "retention.py"), "/app/retention.py")
     .add_local_file(os.path.join(os.path.dirname(__file__), "storage.py"), "/app/storage.py")

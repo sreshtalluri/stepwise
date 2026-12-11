@@ -120,9 +120,93 @@ matter for us.
   repo). Its weights licence is not stated. It's worse than Beat This! on
   every metric here.
 
+## Results: downbeat checkpoint ensemble (2026-12-11)
+
+Cheap next step from above: instead of final0+small0 feeding `_count_one`'s
+averaged downbeat probability, try final2+small2, all four, or all six.
+`propose_grid(..., downbeat_variant=...)` and `bench.py`'s `ours-<variant>`
+model names (`propose.py`'s `_DOWNBEAT_VARIANTS`) make each one a one-line
+rerun. The madmom DBN vote from the earlier table was **not** re-tried here:
+madmom 0.16.1 doesn't import on Python 3.12 (`from collections import
+MutableSequence`, removed in 3.10), which is this sandbox's Python and
+matches the point already made above -- a plain checkpoint average needs no
+madmom in the image.
+
+This machine has no GPU and no access to the 11 owner clips (people's
+videos; policy keeps them off any machine but the owner's). Everything below
+is GTZAN only, run on a 4-vCPU CPU-only sandbox; wall time is this sandbox's,
+not Modal's, but the relative cost (scales with the number of checkpoints)
+should hold.
+
+### GTZAN (100 clips): overall
+
+| variant | beat F | downbeat F | CMLt | AMLt | tempo Acc1 | Acc2 | bar ok | s / clip |
+|---|---|---|---|---|---|---|---|---|
+| final0+small0 (old default) | 0.82 | 0.67 | 0.77 | 0.86 | 0.82 | 0.93 | 0.65 | 2.3 |
+| **final2+small2 (new default)** | 0.82 | **0.70** | 0.77 | 0.86 | 0.82 | 0.93 | **0.69** | 3.8 |
+| final0+final2+small0+small2 | 0.82 | 0.68 | 0.77 | 0.86 | 0.82 | 0.93 | 0.66 | 5.7 |
+| all six | 0.82 | 0.67 | 0.77 | 0.86 | 0.82 | 0.93 | 0.65 | 8.2 |
+
+### GTZAN: disco/hiphop/pop/reggae (40 clips, closest to our own clips)
+
+| variant | beat F | downbeat F | CMLt | AMLt | tempo Acc1 | Acc2 | bar ok |
+|---|---|---|---|---|---|---|---|
+| final0+small0 (old default) | 0.96 | 0.87 | 0.92 | 0.97 | 0.93 | 0.97 | 0.88 |
+| **final2+small2 (new default)** | 0.96 | **0.90** | 0.92 | 0.97 | 0.93 | 0.97 | **0.90** |
+| final0+final2+small0+small2 | 0.96 | 0.87 | 0.92 | 0.97 | 0.93 | 0.97 | 0.88 |
+| all six | 0.96 | 0.87 | 0.92 | 0.97 | 0.93 | 0.97 | 0.88 |
+
+### GTZAN: downbeat F by genre (all 10)
+
+| variant | blues | classical | country | disco | hiphop | jazz | metal | pop | reggae | rock |
+|---|---|---|---|---|---|---|---|---|---|---|
+| final0+small0 | 0.28 | 0.32 | 0.94 | 0.87 | 0.88 | 0.51 | 0.58 | 0.98 | 0.76 | 0.63 |
+| final2+small2 | 0.42 | 0.31 | 0.94 | 0.87 | 0.98 | 0.44 | 0.67 | 0.98 | 0.76 | 0.63 |
+| final0+final2+small0+small2 | 0.37 | 0.31 | 0.94 | 0.87 | 0.88 | 0.50 | 0.58 | 0.98 | 0.76 | 0.63 |
+| all six | 0.37 | 0.22 | 0.94 | 0.87 | 0.88 | 0.44 | 0.58 | 0.98 | 0.76 | 0.63 |
+
+### What it says
+
+- **final2+small2 wins cleanly, more checkpoints don't help further.**
+  Overall and on the dance-like subset, final2+small2 beats final0+small0 on
+  downbeat F and bar accuracy with no change to beat F or tempo (identical
+  Acc1/Acc2/offset). Stacking final0+small0 *and* final2+small2 (4
+  checkpoints) gives back about half of that gain, and all six checkpoints
+  average away essentially all of it (worse than final0+small0 alone on
+  classical and jazz) while costing 3.6x final2+small2's CPU. Averaging more
+  opinions is not "more evidence" here -- it pulls the vote toward the
+  checkpoints' shared blind spots (jazz, classical: every variant is under
+  0.5 downbeat F) rather than away from them.
+- **Cost scales with checkpoint count, roughly linearly**: 2.3 s/clip
+  (final0+small0) -> 3.8 (final2+small2) -> 5.7 (four checkpoints) -> 8.2
+  (all six), on this 4-vCPU sandbox. final2+small2 is the cheapest variant
+  that beats the old default, not just the most accurate one.
+- **`propose.py`'s default is now final2+small2**, on the strength of the
+  GTZAN result above (wins overall and on the dance subset, loses nothing).
+  This has **not** been checked against the 11 owner clips, which is the
+  benchmark propose.py actually has to answer to (see the first results
+  table in this doc) -- that needs the owner's Mac:
+
+      python bench/bench.py --ours MEDIA_DIR --models ours,ours-final2+small2 --out OUT_DIR
+
+  `MEDIA_DIR` is the local folder of `<clip>.mp4` files for
+  `evaluation/labels/count_one.json` (`--extra-labels` for the 11th, as
+  before). If `ours-final2+small2` doesn't still get bar downbeat 10/11
+  (ties on count 1 of 8 are expected either way -- see "1 vs 5" above), flip
+  `_DEFAULT_DOWNBEAT_VARIANT` in `propose.py` back to `"final0+small0"`; the
+  name is the only line that needs to change.
+
 ## Honest limits
 
 11 labelled clips: one clip changes a rate by 9 points. The 1-vs-5 results
 are within chance. GTZAN is 10 clips per genre and older studio music, not
 TikTok audio. The ours reference grid is final0-fitted, so beat F and offset
 there slightly favour final0 and ours.
+
+The ensemble results above are GTZAN-only for the same reason as the rest of
+this doc's GTZAN numbers, plus one more: this sandbox has no access to the
+11 owner clips at all, so "default unchanged unless a variant clearly wins
+on GTZAN without losing on the dance genres" was decided on GTZAN alone.
+final2+small2 meets that bar, but it is a one-dataset, GTZAN-only result for
+a default that ships on TikTok-style clips; treat it as provisional until
+the rerun command above has been run.

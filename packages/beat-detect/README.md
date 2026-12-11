@@ -143,11 +143,27 @@ The section above is history; this is what runs now.
 3. **4:3.** When onset autocorrelation at 0.75 (or 4/3) of a count is within
    10% of the chosen tempo's, `alternates` also carries `"4:3"` (or `"3:4"`).
 
-Labels: solo-07 is now the one known miss (final0 half a bar off, small0
-right; confidence 0.31, the label is the first alternate); mirror,
-mirror-cut-12s and tiktok-44s now hit. small0 adds ~0.5 s of CPU per 30 s
-clip (single thread). Which of an eight's two bars is count 1 is still not
-modelled; the lesson's "+4" button is the fix.
+Labels (measured with the final0+small0 downbeat vote, see below): solo-07
+is now the one known miss (final0 half a bar off, small0 right; confidence
+0.31, the label is the first alternate); mirror, mirror-cut-12s and
+tiktok-44s now hit. small0 adds ~0.5 s of CPU per 30 s clip (single thread).
+Which of an eight's two bars is count 1 is still not modelled; the lesson's
+"+4" button is the fix.
+
+### Downbeat checkpoint ensemble (2026-12-11)
+
+`propose_grid(..., downbeat_variant=...)` picks which Beat This! checkpoints'
+downbeat probabilities feed step 1's average (`propose.py`'s
+`_DOWNBEAT_VARIANTS`). The 100-clip GTZAN benchmark
+(`docs/research/downbeat-bench.md`) found final2+small2 beats the original
+final0+small0 on downbeat F and bar accuracy, with no change to beat F or
+tempo, both overall and on the disco/hiphop/pop/reggae subset closest to our
+clips -- so it is now the **default**, replacing final0+small0. final0 is
+still always loaded (it tracks the beats); final2+small2 costs about the
+same extra CPU as small0 did. **This has not yet been confirmed against the
+11 owner-labelled clips** (the "Labels" paragraph above and the count-1
+table earlier in this doc are from the old final0+small0 default) --
+`docs/research/downbeat-bench.md` has the one-line rerun command.
 
 ## Layout
 

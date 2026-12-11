@@ -34,7 +34,7 @@ def fake_model(monkeypatch):
         if probs is None:
             probs = frames(downbeats, [np.ones(len(downbeats))] * 2) if len(downbeats) else np.zeros((2, 1))
         monkeypatch.setattr(propose, "_track_beats",
-                            lambda y, sr: (np.asarray(beats, float), np.asarray(downbeats, float), probs))
+                            lambda y, sr, downbeat_ckpts=(): (np.asarray(beats, float), np.asarray(downbeats, float), probs))
     return use
 
 
@@ -212,10 +212,12 @@ def test_genuinely_slow_song_with_four_beat_bars_is_not_doubled(tmp_path, fake_m
 
 def test_real_model_on_synthesized_solo02_shape(tmp_path):
     """The one test that runs Beat This! itself. Skipped unless torch,
-    beat-this and the cached final0 and small0 checkpoints are all present
-    (CI caches them; the Modal image bakes them in)."""
+    beat-this and the cached checkpoints final0 (always, for beat tracking)
+    and the default downbeat_variant's are all present (CI caches them; the
+    Modal image bakes them in)."""
     pytest.importorskip("beat_this")
-    for ckpt in ("final0", "small0"):
+    required = {"final0", *propose._DOWNBEAT_VARIANTS[propose._DEFAULT_DOWNBEAT_VARIANT]}
+    for ckpt in required:
         if not (Path.home() / f".cache/torch/hub/checkpoints/beat_this-{ckpt}.ckpt").exists():
             pytest.skip(f"{ckpt} checkpoint not cached")
     bpm, duration_s, beats = _solo02_shape()

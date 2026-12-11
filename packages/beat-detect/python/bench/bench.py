@@ -220,16 +220,24 @@ def beat_this(ckpt: str, post: str):
     return run
 
 
-def ours(wav: Path) -> dict:
-    """propose.py as-is: one constant grid, downbeats every 4 counts from count 1."""
+def ours_impl(wav: Path, downbeat_variant: str | None = None) -> dict:
+    """propose.py: one constant grid, downbeats every 4 counts from count 1.
+    `downbeat_variant` selects which checkpoints feed `_count_one`'s bar-phase
+    vote (propose.py's `_DOWNBEAT_VARIANTS`); None uses propose.py's own
+    default, so `ours` always tracks production, whatever that is."""
     from beat_detect.propose import propose_grid
 
-    g = propose_grid(wav)
+    kwargs = {} if downbeat_variant is None else {"downbeat_variant": downbeat_variant}
+    g = propose_grid(wav, **kwargs)
     end = duration(wav)
     k = np.arange(-int(g.count_one_s / g.seconds_per_count), int((end - g.count_one_s) / g.seconds_per_count) + 1)
     beats = g.count_one_s + g.seconds_per_count * k
     return {"beats": beats, "downbeats": beats[k % 4 == 0], "count_one": g.count_one_s, "bpm": g.bpm,
             "alternates": [a.label for a in g.alternates]}
+
+
+def ours(wav: Path) -> dict:
+    return ours_impl(wav)
 
 
 def madmom_dbn(wav: Path) -> dict:
@@ -314,6 +322,14 @@ for _c in ("final0", "final1", "final2", "small0", "small1", "small2"):
     MODELS[f"bt-{_c}"] = beat_this(_c, "minimal")
     MODELS[f"bt-{_c}-dbn"] = beat_this(_c, "dbn")
     MODELS[f"bt-{_c}-dbn70"] = beat_this(_c, "dbn70")
+# Ensemble variants for `ours`: same grid, more checkpoints feeding
+# `_count_one`'s downbeat-score average. Keep in sync with propose.py's
+# `_DOWNBEAT_VARIANTS` (every key, so one of these is always a named alias of
+# "ours" -- whichever is currently the default there -- which is intentional).
+# One name = one `--models` value, so a rerun of a given variant on the
+# owner's 11 clips is one command: see docs/research/downbeat-bench.md.
+for _v in ("final0+small0", "final2+small2", "final0+final2+small0+small2", "all6"):
+    MODELS[f"ours-{_v}"] = (lambda v: lambda w: ours_impl(w, v))(_v)
 
 CACHE: Path | None = None
 
