@@ -2128,7 +2128,9 @@ def export_track_glb(clip_id: str, track_id: int) -> bytes | None:
 # document comes back with everyone, not just the new person spliced in by
 # hand, and ships through the same validate -> Volume -> R2 order export does.
 @app.function(image=gltf_image, cpu=2.0, memory=3072,
-              volumes={WEIGHTS_DIR: weights, RESULTS_DIR: results}, timeout=EXPORT_TIMEOUT_S)
+              volumes={WEIGHTS_DIR: weights, RESULTS_DIR: results},
+              secrets=R2_SECRET + OBS_SECRETS,  # without R2 the new person never reaches the served lesson
+              timeout=EXPORT_TIMEOUT_S)
 def export_extra_track_glb(clip_id: str, job_id: str, track_id: int) -> dict:
     return _export_extra_and_report(clip_id, job_id, track_id)
 
