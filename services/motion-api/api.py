@@ -70,7 +70,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Optional
 
 import modal
-from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from starlette.concurrency import run_in_threadpool
@@ -80,6 +80,7 @@ import fingerprint
 import ingest
 import jobstore
 import milestones
+import media
 import motion_result
 import observability
 import owner
@@ -96,7 +97,7 @@ APP_NAME = "stepwise-motion"
 # Cloudflare refuses request bodies over 100 MB at the edge (Free/Pro plans)
 # with its own error page, so anything larger never reaches us. Same number
 # here, so a direct caller gets the same answer as the Worker path. PRD's real
-# limit is 60 s of video, not a byte count.
+# limit is three minutes of video, not a byte count.
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 JOINT_HIERARCHY = motion_result.JOINT_HIERARCHY
 DANCER_FALLBACK_COLORS = motion_result.DANCER_FALLBACK_COLORS
@@ -136,7 +137,7 @@ async def _prewarm_gpu(request: Request, call_next):
     """
     token = None
     if request.method == "POST" and (
-            request.url.path in ("/clips", "/clips/finalize")  # finalize: overlaps the R2 read
+            request.url.path in ("/clips", "/clips/finalize", "/clips/finalize/audio")  # finalize: overlaps the R2 read
             or (request.url.path == "/clips/link"
                 and ingest.invite_code_ok(request.headers.get("x-invite-code")))):
         try:
@@ -395,7 +396,10 @@ def _refuse_if_quarantined(fp: dict | None = None, source_key: str | None = None
 def _find_existing(fp: dict) -> dict | None:
     """The canonical lesson for this *content*, if there is a usable one."""
     for entry in retention.read_index(results_volume):
-        if fingerprint.same_clip(entry, fp) and _usable(entry):
+        if (fingerprint.same_clip(entry, fp)
+                and (entry.get("sha256") == fp.get("sha256")
+                     or entry.get("soundtrack") == fp.get("soundtrack"))
+                and _usable(entry)):
             return entry
     return None
 
@@ -516,34 +520,50 @@ def _store_and_dispatch(tmp_path: str, clip_id: str, fp: dict, http: Request,
     return DispatchResponse(clip_id=clip_id, job_id=job_id)
 
 
-@app.post("/clips", response_model=DispatchResponse)
-async def upload_clip(http: Request, file: UploadFile = File(...)) -> DispatchResponse:
-    # async only for the body read; everything after it (ffmpeg, Volume, R2,
-    # Postgres, Modal) is blocking and runs in the threadpool, so one upload
-    # being fingerprinted cannot freeze every poll on this container.
-    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
-        total = 0
+async def _save_file(file: UploadFile, path: str, limit: int) -> int:
+    total = 0
+    with open(path, "wb") as tmp:
         while chunk := await file.read(1024 * 1024):
             total += len(chunk)
-            if total > MAX_UPLOAD_BYTES:
-                os.unlink(tmp.name)
-                raise HTTPException(413, "Clip is too large.")  # apps/web maps any 413 to its own copy
+            if total > limit:
+                raise HTTPException(413, "File is too large.")
             tmp.write(chunk)
-        tmp_path = tmp.name
-    return await run_in_threadpool(_ingest_upload, tmp_path, http)
+    return total
+
+
+@app.post("/clips", response_model=DispatchResponse)
+async def upload_clip(http: Request, file: UploadFile = File(...),
+                      audio: Annotated[UploadFile | None, File()] = None,
+                      audio_offset_s: Annotated[float, Form()] = 0) -> DispatchResponse:
+    # A request-scoped directory also cleans up a cancelled or incomplete upload.
+    with tempfile.TemporaryDirectory(prefix="stepwise-") as directory:
+        path = os.path.join(directory, "clip.mp4")
+        size = await _save_file(file, path, MAX_UPLOAD_BYTES)
+        song = None
+        if audio is not None:
+            song = os.path.join(directory, "song")
+            await _save_file(audio, song, min(media.MAX_AUDIO_BYTES, MAX_UPLOAD_BYTES - size))
+        return await run_in_threadpool(_ingest_upload, path, http, song=song, offset=audio_offset_s)
+
+
+def _prepare_video(path: str, song: str | None = None, offset: float = 0) -> dict:
+    # An exact quarantine match must be refused even before remuxing the file.
+    _refuse_if_quarantined(fp={"sha256": fingerprint.sha256_file(path)})
+    try:
+        key = media.prepare(path, song, offset)
+    except media.InvalidMedia as e:
+        raise _refuse(ingest.FetchRefused(e.code, e.message, e.retryable)) from None
+    fp = fingerprint.fingerprint(path)
+    if key:
+        fp["soundtrack"] = key
+    _refuse_unreadable_or_long(fp, media.MAX_SECONDS)
+    return fp
 
 
 def _ingest_upload(tmp_path: str, http: Request, clip_id: str | None = None,
-                   max_seconds: float | None = None, charged: bool = False) -> DispatchResponse:
+                   charged: bool = False, song: str | None = None, offset: float = 0) -> DispatchResponse:
     try:
-        fp = fingerprint.fingerprint(tmp_path)
-        if max_seconds is not None:
-            _refuse_unreadable_or_long(fp, max_seconds)
-        if not fp["frames"]:
-            # Degraded, but not silently: without ffmpeg only byte-identical
-            # re-uploads dedupe. Never a wrong match, just fewer matches.
-            print("[dedupe] no perceptual fingerprint (ffmpeg unavailable or "
-                  "decode failed) -- exact-sha256 matching only for this upload")
+        fp = _prepare_video(tmp_path, song, offset)
         _refuse_if_quarantined(fp=fp)
         existing = _find_existing(fp)
         if existing:
@@ -596,7 +616,7 @@ def _refuse_unreadable_or_long(fp: dict, max_seconds: float) -> None:
     if seconds is None and fingerprint.probe_available():
         raise _refuse(ingest.FetchRefused(
             "not_a_video", "That file is not a video we can read. Try exporting it again as an MP4.", False))
-    if seconds is not None and seconds > max_seconds + 0.5:
+    if seconds is not None and seconds > max_seconds + 0.1:
         raise _refuse(ingest.FetchRefused(
             "clip_too_long", f"That video is {int(seconds)} seconds. Up to {int(max_seconds)} works -- "
             "trim it to the part you want to learn and upload that.", False))
@@ -628,7 +648,20 @@ def start_direct_upload(request: DirectUploadRequest, http: Request) -> DirectUp
 
 @app.post("/clips/finalize", response_model=DispatchResponse)
 def finalize_direct_upload(request: FinalizeRequest, http: Request) -> DispatchResponse:
-    clip_id = request.clip_id
+    return _finalize(request.clip_id, http)
+
+
+@app.post("/clips/finalize/audio", response_model=DispatchResponse)
+async def finalize_with_audio(http: Request, clip_id: Annotated[str, Form()],
+                              audio: Annotated[UploadFile, File()],
+                              audio_offset_s: Annotated[float, Form()] = 0) -> DispatchResponse:
+    with tempfile.TemporaryDirectory(prefix="stepwise-") as directory:
+        song = os.path.join(directory, "song")
+        await _save_file(audio, song, media.MAX_AUDIO_BYTES)
+        return await run_in_threadpool(_finalize, clip_id, http, song, audio_offset_s)
+
+
+def _finalize(clip_id: str, http: Request, song: str | None = None, offset: float = 0) -> DispatchResponse:
     if not storage.enabled() or len(clip_id) != 32 or not set(clip_id) <= _HEX32:
         raise HTTPException(404, "That upload is not there. Send the clip again.")
     key = storage.incoming_key(clip_id)
@@ -649,7 +682,7 @@ def finalize_direct_upload(request: FinalizeRequest, http: Request) -> DispatchR
         raise
     finally:
         storage.delete(key)  # taken in or refused, it is not kept here
-    return _ingest_upload(tmp_path, http, clip_id=clip_id, max_seconds=ingest.MAX_CLIP_SECONDS, charged=True)
+    return _ingest_upload(tmp_path, http, clip_id=clip_id, charged=True, song=song, offset=offset)
 
 
 # ---------------------------------------------------------------------------
@@ -746,20 +779,7 @@ def ingest_clip_link(request: LinkRequest, http: Request,
         except ingest.FetchRefused as e:
             raise _refuse(e) from None
 
-        fp = fingerprint.fingerprint(tmp_path)
-
-        # The metadata gate already refused anything yt-dlp said was over 60 s.
-        # This catches the case where it would not say: ffprobe now knows, and
-        # dispatching here would hand back a lesson for a silently trimmed
-        # dance. Same 0.5 s tolerance the upload screen uses.
-        measured = fp.get("duration_s")
-        if measured is not None and measured > ingest.MAX_CLIP_SECONDS + 0.5:
-            raise _refuse(ingest.FetchRefused(
-                "clip_too_long",
-                f"That video is {int(measured)} seconds. Up to 60 works -- "
-                "trim it to the part you want to learn and upload that.",
-                False))
-
+        fp = _prepare_video(tmp_path)
         _refuse_if_quarantined(fp=fp)
         # Layer 2: the same dance, reached by a different route -- someone
         # uploaded this file yesterday, or pasted a re-upload of it under a

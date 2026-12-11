@@ -467,7 +467,7 @@ class Reconstructor:
         self.detector = load_detector()
 
     @modal.method()
-    def run(self, clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_thr: float = 0.1,
+    def run(self, clip_id: str, fps: float = 15.0, max_seconds: float = 180.1, bbox_thr: float = 0.1,
             job_id: str | None = None, retry_count: int = 0, beats_call_id: str | None = None):
         return self._run(clip_id=clip_id, fps=fps, max_seconds=max_seconds, bbox_thr=bbox_thr,
                          job_id=job_id, retry_count=retry_count, beats_call_id=beats_call_id)
@@ -526,7 +526,7 @@ class Reconstructor:
                                             {RESULTS_DIR: results, UPLOADS_DIR: uploads})
 
 
-def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 60.0, bbox_thr: float = 0.1,
+def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 180.1, bbox_thr: float = 0.1,
              job_id: str | None = None, retry_count: int = 0, beats_call_id: str | None = None,
              detector=None, model=None):
     """Stage 5: the week-one deliverable. One real clip -- a real user upload
@@ -2369,7 +2369,7 @@ api_image = (
     # It was never installed here, so every link failed as fetch_failed. The
     # curl-cffi extra is TikTok's browser impersonation. Pinned, and it needs
     # bumping: platforms change their pages and old yt-dlp stops working.
-    .pip_install("yt-dlp[default,curl-cffi]==2026.08.19")
+    .pip_install("yt-dlp[default,curl-cffi]==2026.12.06")
     # Mounted so that api.py's own `Path(__file__).parent.parent.parent /
     # "packages" / "motion-contract" / "python"` resolves inside the container
     # exactly as it does on a laptop. Reproducing the repo's shape is cheaper

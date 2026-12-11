@@ -98,7 +98,7 @@ def recon_groups(people_per_frame: list[int], batch: int = RECON_BATCH) -> list[
     return sorted(groups, key=lambda g: g[-1])
 
 
-def extract_frames(video_path: str, out_dir: str, fps: float = 15.0, max_seconds: float = 60.0) -> list[float]:
+def extract_frames(video_path: str, out_dir: str, fps: float = 15.0, max_seconds: float = 180.1) -> list[float]:
     """ffmpeg -> numbered JPEGs, and the exact sample time of each frame.
 
     fps is a *target*; ffmpeg's fps filter drops/duplicates to hit it, so the
@@ -152,7 +152,7 @@ def process_clip(
     mhr_path: str,
     frames_dir: str,
     fps: float = 15.0,
-    max_seconds: float = 60.0,
+    max_seconds: float = 180.1,
     bbox_thr: float = 0.1,
     on_progress: StageCallback = None,
     on_detections: Optional[Callable[[dict], None]] = None,

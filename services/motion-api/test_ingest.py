@@ -75,6 +75,10 @@ def api(monkeypatch):
     api_mod._spawned = spawned
     api_mod._prewarmed, api_mod._handoff_dict = prewarmed, handoff
     monkeypatch.setenv("STEPWISE_INVITE_CODES", "let-me-in")
+    # The routing tests use byte strings as stand-ins for media. Real
+    # normalization and probing run in test_media and test_direct_upload.
+    monkeypatch.setattr(api_mod.media, "prepare", lambda *args: None)
+    monkeypatch.setattr(api_mod.fingerprint, "probe_available", lambda: False)
     return api_mod
 
 
@@ -172,7 +176,7 @@ def test_the_per_platform_fetch_cap_answers_429_before_any_download(api, fake_yt
     assert hosts == ["tiktok"] and fake_ytdlp.downloads == 0 and api._spawned == []
 
 
-def test_only_tiktok_and_youtube_hosts_are_fetched():
+def test_unrelated_hosts_are_rejected():
     import ingest
     for url in ("https://vimeo.com/76979871", "https://example.com/",
                 "https://tiktok.com.evil.test/x", "not a url"):
@@ -453,7 +457,7 @@ def test_over_length_caught_after_download_when_metadata_was_silent(api, fake_yt
     import fingerprint
     monkey = fingerprint.fingerprint
     try:
-        fingerprint.fingerprint = lambda p: dict(monkey(p), duration_s=95.0)
+        fingerprint.fingerprint = lambda p: dict(monkey(p), duration_s=195.0)
         _api.fingerprint.fingerprint = fingerprint.fingerprint
         with pytest.raises(HTTPException) as e:
             _paste(api)
@@ -688,3 +692,51 @@ def test_invite_codes_ignore_case_and_spaces(monkeypatch):
         assert ingest.invite_code_ok(code), code
     assert not ingest.invite_code_ok("andaa")
     assert not ingest.invite_code_ok(None)
+
+
+@pytest.mark.parametrize("url", [
+    "https://instagram.com/reel/ABC_12-3/?igsh=unnecessary",
+    "https://www.instagram.com/reels/ABC_12-3/",
+    "https://www.instagram.com/choreographer/reel/ABC_12-3/",
+    "https://www.youtube.com/shorts/abcdefghij1?si=share",
+    "https://youtu.be/abcdefghij1",
+    "https://youtube.com/watch?v=abcdefghij1",
+    TIKTOK_SHORT, TIKTOK_FULL, "https://vt.tiktok.com/Zf01234/",
+])
+def test_allow_single_video_pages(url):
+    import ingest
+    assert ingest._host_allowed(url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://instagram.com/reels/audio/1234",
+    "https://instagram.com/reels/audio/",
+    "https://www.instagram.com/p/ABCD/",
+    "https://www.instagram.com/profilename/",
+    "https://www.instagram.com/stories/someone/821",
+    "https://www.instagram.com/share/reel/code/",
+    "https://www.instagram.com.evil.invalid/reel/abcd/",
+    "https://person@instagram.com/reel/abcd/",
+    "https://instagram.com:123/reel/abcd/",
+    "file://instagram.com/reel/abcd/",
+    "https://www.youtube.com/playlist?list=PL",
+    "https://youtube.com/redirect?q=example",
+    "https://www.tiktok.com/@profile", "http://[bad.host",
+])
+def test_refuse_non_video_urls_before_downloader(url):
+    import ingest
+    with pytest.raises(ingest.FetchRefused) as err:
+        ingest.probe(url)
+    assert err.value.code == "link_not_supported"
+
+
+def test_reel_preserves_handle_and_public_credit_without_tracking():
+    import ingest
+    url = "https://www.instagram.com/reel/Ab_c-12/"
+    info = dict(_info(120, "Ab_c-12", "Instagram"), uploader_id="choreographer", webpage_url=url+"?igsh=abc")
+    ingest.check_info(info)
+    assert ingest.source_key(info) == "instagram:Ab_c-12"
+    assert ingest.credit(info, url) == {"host": "Instagram", "url": url, "creator": "@choreographer"}
+    for typ in ("playlist", "multi_video"):
+        with pytest.raises(ingest.FetchRefused):
+            ingest.check_info(dict(info, _type=typ))

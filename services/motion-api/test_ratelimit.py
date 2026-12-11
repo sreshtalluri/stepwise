@@ -78,6 +78,9 @@ def test_dispatch_endpoint_answers_429_but_a_dedupe_hit_is_free(api, store, db, 
     import fingerprint
 
     monkeypatch.setenv("STEPWISE_LIMIT_GLOBAL_DAY", "0")
+    # Synthetic bytes exercise rate limits independently of valid media.
+    monkeypatch.setattr(api.media, "prepare", lambda *args: None)
+    monkeypatch.setattr(api.fingerprint, "probe_available", lambda: False)
     old = tmp_path / "old.mp4"
     old.write_bytes(b"already a lesson")
     _seed_lesson(api, "abc", "job_abc", fingerprint.fingerprint(str(old)))

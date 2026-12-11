@@ -14,7 +14,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://stepwise.sreshta-talluri.workers.dev"),
   title: "stepwise: learn a dance, step by step",
   description:
-    "Add a dance video up to 60 seconds long, with up to six dancers. Loop any part, slow it down, mirror it, and see each dancer as a 3D body on the video.",
+    "Learn a dance from your video. Go step by step, loop any beat, slow the music down, mirror the moves or watch the routine in 3D.",
   // Added to the home screen from the lesson page (no service worker, no offline).
   appleWebApp: { capable: true, title: "stepwise", statusBarStyle: "black-translucent" },
 };

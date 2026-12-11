@@ -32,9 +32,9 @@ export const marketing = {
     lede:
       "Loop the part that trips you up, as short or as long as you like. Slow it down, then build back up to full speed.",
     // Each one enforced in code: MAX_SECONDS in lib/submit.ts and the service,
-    // dancer_select.MAX_MAIN = 6 (more people in frame are left out, not refused),
+    // dancer_select.MAX_MESHES = 6 (all active performers available on video),
     // no accounts (OPEN-DECISIONS D5).
-    facts: ["Up to 60 seconds", "Up to 6 dancers", "Free, no account"],
+    facts: ["Up to 3 minutes", "Solo or group", "Free, no account"],
   },
 
   // The count-off toy beside the headline. A drawn figure at a fixed tempo,
@@ -108,10 +108,10 @@ export const upload = {
   // link is a weaker claim than a file, and the copy must not pretend
   // otherwise.
   link: {
-    label: "TikTok or YouTube link",
+    label: "TikTok, YouTube or Instagram Reel link",
     // Longest first; the field shows the longest that fits its width (a
     // placeholder clips, it cannot wrap). The accessible label keeps the full name.
-    placeholders: ["Paste a TikTok or YouTube link", "Paste a TikTok/YouTube link", "Paste a video link"],
+    placeholders: ["Paste a TikTok, YouTube or Instagram Reel link", "Paste a TikTok, Short or Reel", "Paste a video link"],
     submit: "Learn the dance",
     busy: "Fetching the video",
     inviteLabel: "Invite code",
@@ -158,8 +158,8 @@ export const upload = {
   worksBestHeading: "Works best with",
   worksBest: [
     "Filmed from the front, on one camera held still.",
-    "Up to 60 seconds, with no cuts between shots.",
-    "Up to six dancers. You pick whose body you learn from; people watching in the background are left out.",
+    "Up to 3 minutes, with no cuts between shots.",
+    "Keep dancers in view. Groups can learn up to six different parts in 3D.",
   ],
 
   // The rights line appears here, once, plainly (DESIGN.md §7d,
@@ -169,7 +169,8 @@ export const upload = {
   // Errors say what happened and what to do, and never apologise (§11).
   errors: {
     tooLong:
-      "That clip is longer than 60 seconds. Trim it to the part you want to learn and try again.",
+      "That clip is longer than 3 minutes. Trim it to the part you want to learn and try again.",
+    audioTooLarge: "Pick a song under 32 MB.",
     wrongType: "That file is not a video. Pick an mp4, mov, or webm.",
     uploadFailed: "The upload did not go through. Check your connection and try again.",
     // Over lib/submit.ts MAX_FILE_BYTES (the edge's 100 MB), or a 413: the
