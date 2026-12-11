@@ -22,6 +22,9 @@ import os
 import modal
 
 APP_NAME = "stepwise-motion"
+# Modal sets MODAL_ENVIRONMENT inside each container. The preview deploy
+# command sets it locally too. Never mount a main upload or results Volume.
+PREVIEW = os.getenv("MODAL_ENVIRONMENT") == "staging" or modal.config.config.get("environment") == "staging"
 
 # Modal validates every function's GPU request when the app loads, so a GPU spec
 # anywhere blocks even CPU-only functions if the account has no payment method.
@@ -37,7 +40,9 @@ SAM3D_FALLBACK = "facebook/sam-3d-body-vith"
 app = modal.App(APP_NAME)
 
 # Persists between runs, so multi-GB weights download exactly once.
-weights = modal.Volume.from_name("stepwise-weights", create_if_missing=True)
+weights = (modal.Volume.from_name("stepwise-weights", environment_name="main")
+           .with_mount_options(read_only=True) if PREVIEW
+           else modal.Volume.from_name("stepwise-weights", create_if_missing=True))
 WEIGHTS_DIR = "/weights"
 
 # evaluation/clips.yaml is the manifest (versioned); the actual video bytes
@@ -63,7 +68,7 @@ UPLOADS_DIR = "/uploads"
 # (verify_gpu, for one). Degrade gracefully: stage 1 stays runnable before the
 # token exists, and download_weights raises its own clear error if it is absent.
 try:
-    HF_SECRET = [modal.Secret.from_name("huggingface")]
+    HF_SECRET = [] if PREVIEW else [modal.Secret.from_name("huggingface")]
 except Exception:  # noqa: BLE001 -- any lookup failure means "not configured yet"
     HF_SECRET = []
 
@@ -80,6 +85,12 @@ def optional_secret(name: str) -> list:
     Neon exists" and "the API is deployed and says in /health that Neon does
     not exist yet".
     """
+    if PREVIEW:
+        # Required dependencies for an isolated trial. A missing secret
+        # must stop a deploy instead of accidentally opening the origin.
+        if name in {"stepwise-r2", "stepwise-origin", "stepwise-invite"}:
+            return [modal.Secret.from_name(name, environment_name="staging")]
+        return []
     try:
         s = modal.Secret.from_name(name)
         s.hydrate()
@@ -414,7 +425,7 @@ SAM3D_MHR = f"{WEIGHTS_DIR}/facebook__sam-3d-body-dinov3/assets/mhr_model.pt"
     image=cv_image,
     gpu=GPU_TIER,
     volumes={WEIGHTS_DIR: weights, CLIPS_DIR: eval_clips, UPLOADS_DIR: uploads, RESULTS_DIR: results},
-    secrets=OBS_SECRETS,
+    secrets=OBS_SECRETS + [modal.Secret.from_dict({"RECON_BATCH": "8" if PREVIEW else "1"})],
     timeout=3600,
     # Without a reservation the container got Modal's small default share, and
     # the per-frame loop (JPEG decode, numpy, launching CUDA kernels one frame
@@ -427,17 +438,15 @@ SAM3D_MHR = f"{WEIGHTS_DIR}/facebook__sam-3d-body-dinov3/assets/mhr_model.pt"
     # arrays come to ~10 KB a person-frame (estimated): ~0.2 GB at 6 dancers
     # x 180 s. 16 GiB holds that with headroom (docs/research/long-clips.md).
     memory=16384,
-    # To batch single-dancer frames (about half the GPU stage; OFF until the
-    # owner has compared a lesson made both ways, see tools/process_clip.py
-    # RECON_BATCH): secrets=OBS_SECRETS + [modal.Secret.from_dict({"RECON_BATCH": "8"})]
-    # Scale to zero, Modal's default idle window (60 s). No standing GPU cost:
-    # a warm container only exists because a job (or a pre-warm) just ran.
+    # The isolated preview exercises single-person batches of eight. The
+    # production default stays at one until a side-by-side comparison.
     min_containers=0,
     # The spend ceiling in GPUs: at most 10 L40S at once (~$20/hour), the
     # Modal Starter plan's GPU concurrency today. Explicit so a plan upgrade
     # cannot silently multiply it; jobs past it queue (stages.started, the
     # analytics queue-wait alert). Raise deliberately, with the global cap.
-    max_containers=10,
+    max_containers=1 if PREVIEW else 10,
+    scaledown_window=15 if PREVIEW else 60,
 )
 class Reconstructor:
     """The GPU stage, with its models loaded once per container instead of
@@ -840,6 +849,8 @@ def download_weights(repo: str = SAM3D_REPO):
     from huggingface_hub import snapshot_download
     from huggingface_hub.utils import GatedRepoError, RepositoryNotFoundError
 
+    if PREVIEW:
+        raise RuntimeError("Preview model files are read-only")
     token = os.environ.get("HF_TOKEN")
     if not token:
         raise RuntimeError(
@@ -2189,7 +2200,7 @@ def _publish_to_r2(clip_id: str, glb_paths: list[str], validated: str | None,
 # have to be HYDRATED, and listing them in `volumes=` is what guarantees Modal
 # resolves them for this container. All access below goes through the client
 # API, not the mount.
-@app.function(image=sweeper_image, schedule=modal.Period(days=1), timeout=1800,
+@app.function(image=sweeper_image, schedule=None if PREVIEW else modal.Period(days=1), timeout=1800,
               volumes={RESULTS_DIR: results, UPLOADS_DIR: uploads},
               secrets=R2_SECRET + DB_SECRET + OBS_SECRETS)
 def sweep_expired(dry_run: bool = False):

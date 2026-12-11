@@ -5,10 +5,8 @@ import { fontVariables } from "./fonts";
 import "./globals.css";
 import "./front.css";
 
-// Every clause is true today (DESIGN.md §7h): clips up to 60 s, up to six
-// dancers (more in frame are left out), loops of any length under Counts and parts, 0.25x to 1.25x, mirror, and
-// a 3D body drawn on the video. No "upload" (links work too) and no "the dancer".
 export const metadata: Metadata = {
+  ...(process.env.NEXT_PUBLIC_STUDIO_PREVIEW === "1" ? { robots: { index: false, follow: false } } : {}),
   // Absolute URLs for the share image (app/opengraph-image.png). No custom
   // domain yet (docs/DEPLOYMENT.md); NEXT_PUBLIC_SITE_URL overrides.
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://stepwise.sreshta-talluri.workers.dev"),

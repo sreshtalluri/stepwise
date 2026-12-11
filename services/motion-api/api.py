@@ -142,8 +142,11 @@ async def _prewarm_gpu(request: Request, call_next):
                 and ingest.invite_code_ok(request.headers.get("x-invite-code")))):
         try:
             client = getattr(request, "client", None)
-            await run_in_threadpool(ratelimit.check, ratelimit.client_ip(
-                request.headers, client and client.host))
+            if _preview():
+                await run_in_threadpool(_preview_limit, False)
+            else:
+                await run_in_threadpool(ratelimit.check, ratelimit.client_ip(
+                    request.headers, client and client.host))
             token = uuid.uuid4().hex
             call = await run_in_threadpool(_reconstructor().run_when_handed.spawn, token)
             request.state.gpu_token = token
@@ -239,15 +242,54 @@ def _cancel_inflight(job_id: str) -> None:
                 print(f"[removal] could not cancel {call_id} for {job_id}: {e}")
 
 
+def _preview() -> bool:
+    return os.getenv("MODAL_ENVIRONMENT") == "staging" or os.getenv("STEPWISE_PREVIEW") == "1"
+
+
+def _preview_access(request) -> tuple[int, str, str] | None:
+    """Any path which could allocate GPU time is gated before pre-warm."""
+    if request.method != "POST" or not (request.url.path.startswith("/clips")
+                                        or request.url.path.endswith("/retry")):
+        return None
+    if not ingest.invite_code_ok(request.headers.get("x-invite-code")):
+        return 403, "invite_required", "Enter your invite code for 3D processing, or practise on this device."
+    if time.time() >= float(os.getenv("STEPWISE_PREVIEW_UNTIL") or 0):
+        return 503, "preview_ended", "Cloud testing has ended. You can still practise on this device."
+    return None
+
+
+def _preview_limit(charge: bool) -> None:
+    """No production database in staging. Use one atomic quota per UTC day."""
+    cap = max(0, min(100, int(os.getenv("STEPWISE_PREVIEW_DAILY_LIMIT") or 12)))
+    day = int(time.time() / 86400)
+    store = _handoff()
+    try:
+        if cap and not charge and not store.get(f"trial:{day}:{cap-1}"):
+            return
+        if charge:
+            for i in range(cap):
+                if store.put(f"trial:{day}:{i}", True, skip_if_exists=True):
+                    return
+    except Exception as e:
+        raise ratelimit.Limited("limits_unavailable", "Cloud practice is temporarily unavailable.", 60, 503) from e
+    raise ratelimit.Limited("daily_limit_reached", "Today's preview limit is reached. Practise on this device or try tomorrow.",
+                            int((day + 1) * 86400 - time.time()) + 1)
+
+
 @app.middleware("http")
 async def _only_through_the_worker(request: Request, call_next):
     # With STEPWISE_ORIGIN_KEY set, this origin answers only the Cloudflare
     # Worker (ratelimit.origin_key_ok). That is what makes the Worker's
     # forwarded client IP trustworthy, and so the per-IP limit real. /health
     # stays open: it is the smoke check and reports no secrets.
-    if request.url.path != "/health" and not ratelimit.origin_key_ok(request.headers):
-        from fastapi.responses import JSONResponse
+    from fastapi.responses import JSONResponse
+    if request.url.path != "/health" and (not ratelimit.origin_key_ok(request.headers)
+                                         or (_preview() and not os.getenv("STEPWISE_ORIGIN_KEY"))):
         return JSONResponse({"detail": "Not found."}, status_code=404)
+    if _preview() and (issue := _preview_access(request)):
+        status, code, message = issue
+        return JSONResponse({"detail": {"error": {"code": code, "message": message,
+                                                  "retryable": False}}}, status_code=status)
     return await call_next(request)
 
 # clip_id -> unix time we last recorded an access. Purely a write-throttle for
@@ -424,7 +466,9 @@ def _limited(http: Request, charge_as: tuple[str, str] | None = None) -> None:
     shape, which both upload doors already render verbatim."""
     ip = ratelimit.client_ip(http.headers, http.client and http.client.host)
     try:
-        if charge_as:
+        if _preview():
+            _preview_limit(charge=charge_as is not None)
+        elif charge_as:
             ratelimit.charge(ip, *charge_as)
         else:
             ratelimit.check(ip)
@@ -2069,6 +2113,7 @@ def health() -> dict:
     """
     return {
         "ok": True,
+        **({"preview": True, "preview_until": int(os.getenv("STEPWISE_PREVIEW_UNTIL") or 0)} if _preview() else {}),
         "assets": "r2" if storage.enabled() else "volume-proxy",
         "assets_missing_env": storage.missing_env(),
         "assets_url_mode": "custom-domain" if os.environ.get("R2_PUBLIC_BASE_URL") else "presigned",

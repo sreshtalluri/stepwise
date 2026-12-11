@@ -740,3 +740,38 @@ def test_reel_preserves_handle_and_public_credit_without_tracking():
     for typ in ("playlist", "multi_video"):
         with pytest.raises(ingest.FetchRefused):
             ingest.check_info(dict(info, _type=typ))
+
+
+@pytest.mark.parametrize("path", ["/clips", "/clips/direct", "/clips/link", "/clips/finalize",
+                                  "/clips/finalize/audio", "/jobs/job_x/retry"])
+def test_preview_gates_gpu_requests_before_prewarming(api, monkeypatch, path):
+    import asyncio
+    monkeypatch.setenv("STEPWISE_PREVIEW", "1")
+    monkeypatch.setenv("STEPWISE_PREVIEW_UNTIL", "4102444800")
+    monkeypatch.setenv("STEPWISE_ORIGIN_KEY", "test-key")
+    req = types.SimpleNamespace(method="POST", url=types.SimpleNamespace(path=path),
+                                headers={"x-stepwise-origin-key": "test-key"})
+
+    async def forward(request):
+        return "allowed"
+
+    assert asyncio.run(api._only_through_the_worker(req, forward)).status_code == 403
+    req.headers["x-invite-code"] = "let-me-in"
+    assert asyncio.run(api._only_through_the_worker(req, forward)) == "allowed"
+    monkeypatch.setenv("STEPWISE_PREVIEW_UNTIL", "1")
+    assert asyncio.run(api._only_through_the_worker(req, forward)).status_code == 503
+    req.url.path = "/jobs/job_x/removal"
+    assert asyncio.run(api._only_through_the_worker(req, forward)) == "allowed"
+    monkeypatch.delenv("STEPWISE_ORIGIN_KEY")
+    assert asyncio.run(api._only_through_the_worker(req, forward)).status_code == 404
+
+
+def test_atomic_preview_limit_works_without_a_database(api, monkeypatch):
+    monkeypatch.setenv("STEPWISE_PREVIEW_DAILY_LIMIT", "2")
+    for _ in range(2):
+        api._preview_limit(False)
+        api._preview_limit(True)
+    with pytest.raises(api.ratelimit.Limited):
+        api._preview_limit(True)
+    with pytest.raises(api.ratelimit.Limited):
+        api._preview_limit(False)
