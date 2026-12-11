@@ -439,6 +439,48 @@
   font-size: 1.0625rem;
 }
 
+/* "Someone missing? Show more people" -- one quiet link, hidden by default (lesson.css). */
+.ls-more-people {
+  display: grid;
+  gap: 10px;
+  justify-content: start;
+}
+.ls-more-people-toggle {
+  background: none;
+  padding: 4px 0;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-align: left;
+}
+.ls-extras {
+  display: grid;
+  gap: 10px;
+}
+.ls-extras-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 10px;
+}
+.ls-extra {
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+}
+.ls-extra-img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 10px;
+  background: var(--stage) center / cover no-repeat;
+  box-shadow: inset 0 0 0 3px var(--ink-faint);
+}
+.ls-extra-error {
+  color: var(--ink-muted);
+  text-align: center;
+}
+
 /* ================================================================== phone */
 
 .ls-stage::before {
