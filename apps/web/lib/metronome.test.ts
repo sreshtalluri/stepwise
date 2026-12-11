@@ -120,3 +120,11 @@ test("tap-along check: too few taps, or taps nowhere near a beat, ask again", ()
   // A stray tap mid-gap: the median shrugs it off.
   assert.equal(tapLagMs(beats, [1010, 1760, 2100, 2510, 3260]), 10);
 });
+
+test("a changing tempo uses the same loop boundaries for clicks and half-counts", () => {
+  const changing = { ...grid, beatTimesS: [0.2, 0.7, 1.14, 1.54, 1.9, 2.25, 2.6] };
+  const loop = loopTimesS(changing, { startCount: 3, endCount: 5 });
+  const cs = clicksAhead({ grid: changing, loop, t: 1.12, rate: 2, lookahead: 0.61, mode: "ands", wrap: true });
+  assert.deepEqual(at(cs), [1.14, 1.34, 1.54, 1.72, 1.9, 2.075, 1.14]);
+  assert.ok(near(cs[6].in, 0.565));
+});

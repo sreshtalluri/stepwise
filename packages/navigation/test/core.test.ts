@@ -353,3 +353,27 @@ test("a loop clipped by the end of the clip still loops", () => {
   assert.ok(r.timeS >= a && r.timeS <= endS, "wrapped inside the clip, not past its end");
   assert.equal(r.playing, true);
 });
+
+test("nonuniform counts interpolate in both directions, including fractional and pickup beats", () => {
+  const times = Array.from({ length: 45 }, (_, i) => 0.12 + 0.4 * i + i * i * 0.002);
+  const base = { countOneS: times[3], secondsPerCount: 0.46, countTotal: 40, beatTimesS: times };
+  const a = normalizeStructure({ grid: base, parts: [] }, times[41] + 0.01);
+  for (let i = -3; i < 48; i += 0.25) {
+    assert.ok(Math.abs(countAtTime(a.grid, timeOfCount(a.grid, i)) - i) < 1e-7);
+  }
+  assert.equal(countsInClip(a.grid), 42);
+  assert.equal(currentCount(a.grid, times[11]), 17);
+  const b = tapOnOne(a, times[13] + 0.04, 20);
+  assert.equal(countLabel(currentCount(b.grid, times[13])), 1);
+  const c = setCountOne(b, times[13] + 0.08, 20);
+  assert.equal(countLabel(currentCount(c.grid, times[13] + 0.08)), 1);
+  assert.ok(Math.abs(timeOfCount(c.grid, currentCount(c.grid, times[14] + 0.08)) - times[14] - 0.08) < 1e-7);
+  const d = retempo(retempo(a, "double", 20), "half", 20);
+  assert.equal(countLabel(currentCount(d.grid, times[11])), 1);
+});
+
+test("invalid stored timing cannot poison the count and loop arithmetic", () => {
+  const a = normalizeStructure({ grid: { countOneS: NaN, secondsPerCount: 0, countTotal: 0, beatTimesS: [1, 1] }, parts: [] }, 5);
+  assert.equal(a.grid.beatTimesS, undefined);
+  assert.deepEqual(loopTimesS(a.grid, { startCount: 1, endCount: 2 }), [0, 1]);
+});

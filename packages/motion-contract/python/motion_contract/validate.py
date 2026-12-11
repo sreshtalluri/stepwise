@@ -83,6 +83,9 @@ def _check_invariants(doc: dict[str, Any]) -> list[str]:
     pc = doc.get("proposed_counts")
     if pc:
         end_s = doc["sample_times_s"][n - 1]
+        times = pc.get("beat_times_s", [])
+        if any(b <= a for a, b in zip(times, times[1:])):
+            errors.append("proposed_counts.beat_times_s must be strictly increasing")
         expected = max(1, int((end_s - pc["count_one_s"]) // pc["seconds_per_count"]) + 1)
         if pc["count_total"] != expected:
             errors.append(

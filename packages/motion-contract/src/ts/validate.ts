@@ -88,6 +88,9 @@ function checkInvariants(doc: MotionResult): string[] {
   const pc = doc.proposed_counts;
   if (pc) {
     const endS = doc.sample_times_s[n - 1];
+    if (pc.beat_times_s?.some((t, i, times) => i > 0 && t <= times[i - 1])) {
+      errors.push("proposed_counts.beat_times_s must be strictly increasing");
+    }
     const expected = Math.max(1, Math.floor((endS - pc.count_one_s) / pc.seconds_per_count) + 1);
     if (pc.count_total !== expected) {
       errors.push(

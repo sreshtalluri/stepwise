@@ -7,7 +7,7 @@
  * It is a click on OUR count grid — a guess from the music until the learner sets
  * count 1 — not on the song's real beat.
  */
-import { countLabel, timeOfCount, type CountGrid } from "../../../packages/navigation/src/core";
+import { countAtTime, countLabel, timeOfCount, type CountGrid } from "../../../packages/navigation/src/core";
 
 export type ClickMode = "counts" | "ands";
 
@@ -45,7 +45,7 @@ export function clicksAhead(o: {
   const end = Math.min(t + lookahead * rate, danceEnd, loop && t < loop[1] ? loop[1] : Infinity);
   const out: Click[] = [];
   // First count position at or after t, on the step grid, never before count 1.
-  let c = Math.max(1, Math.ceil(((t - grid.countOneS) / grid.secondsPerCount + 1) / step - 1e-9) * step);
+  let c = Math.max(1, Math.ceil(countAtTime(grid, t) / step - 1e-9) * step);
   for (let at = timeOfCount(grid, c); at < end; c += step, at = timeOfCount(grid, c)) {
     out.push({ at, in: (at - t) / rate, label: Number.isInteger(c) ? countLabel(c) : 0 });
   }

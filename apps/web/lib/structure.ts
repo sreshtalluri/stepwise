@@ -49,7 +49,7 @@
 
 // Relative, same as lib/motion.ts reaches into motion-contract: there is no
 // workspace root and no node_modules link between these packages.
-import { normalizeStructure, startingStructure } from "../../../packages/navigation/src/core";
+import { normalizeStructure, startingStructure, usableBeatTimes } from "../../../packages/navigation/src/core";
 import type { LessonStructure } from "../../../packages/navigation/src/core";
 import type { MotionResult } from "./motion";
 
@@ -117,11 +117,18 @@ export function openingStructure(doc: MotionResult, endS: number): { structure: 
   // `startingStructure`'s "one part per eight" rule laid over the proposed
   // grid, and the learner moves them.
   const base = startingStructure(endS, proposed.seconds_per_count);
+  const beats = proposed.beat_times_s;
+  const times = usableBeatTimes(beats) ? beats : undefined;
+  const nominalOne = proposed.count_one_s;
+  const nearest = times?.reduce((a, b) => Math.abs(a - nominalOne) < Math.abs(b - nominalOne) ? a : b);
+  const anchor = nearest != null && Math.abs(nearest - nominalOne) < proposed.seconds_per_count / 2
+    ? nearest : nominalOne;
   return {
     structure: normalizeStructure(
       {
         grid: {
-          countOneS: proposed.count_one_s,
+          countOneS: anchor,
+          ...(times ? { beatTimesS: times } : {}),
           secondsPerCount: proposed.seconds_per_count,
           countTotal: proposed.count_total,
         },

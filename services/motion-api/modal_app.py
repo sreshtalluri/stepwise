@@ -1076,6 +1076,7 @@ beat_image = (
     .pip_install("librosa>=0.10", "numpy>=1.26", "soundfile>=0.12", "imageio-ffmpeg==0.6.0",
                  "beat-this==1.1.0", "boto3")
     .run_commands("python -c \"from beat_this.inference import load_model; load_model('final0'); load_model('small0')\"")
+    .env({"STEPWISE_BEAT_DETECTOR": os.getenv("STEPWISE_BEAT_DETECTOR") or "beat-this"})
     .add_local_dir(BEAT_DETECT_DIR, remote_path="/app/beat_detect")
     .add_local_file(os.path.join(os.path.dirname(__file__), "retention.py"), "/app/retention.py")
     .add_local_file(os.path.join(os.path.dirname(__file__), "storage.py"), "/app/storage.py")
@@ -1206,6 +1207,9 @@ def _propose_counts(clip_id: str, propose_grid) -> dict | None:
         # Never fail the job over a proposal. A lesson with hand-set counts is
         # the product; a lesson that did not get made is not.
         print(f"[beats] {clip_id}: no proposal ({type(e).__name__}: {e})")
+        return None
+    if grid.get("confidence", 0) <= 0:
+        print(f"[beats] {clip_id}: too few reliable beats, offering manual timing")
         return None
     if not grid["seconds_per_count"] > 0:
         print(f"[beats] {clip_id}: no proposal (degenerate spacing)")
