@@ -34,7 +34,7 @@ import {
 } from "../../../../packages/navigation/src/core";
 import { footContact, type FootContact } from "../../lib/footContact";
 import { tileGrid } from "../../lib/tiles";
-import { dancerBox, firstWellObserved, markerPoint, pickerBox, sideWord, stillCrop } from "../../lib/dancers";
+import { dancerBox, firstWellObserved, markerPoint, pickerBox, sideWord, spotlight, stillCrop } from "../../lib/dancers";
 import {
   countLoop,
   countName,
@@ -1181,6 +1181,7 @@ export function DancerPicker({ l, shots }: { l: Lesson; shots: DancerShots }) {
               >
                 <span className="ls-pick-img" style={shots.urls[k] ? { backgroundImage: `url(${shots.urls[k]})` } : undefined}>
                   {shots.urls[k] === null && <LiveStill l={l} t={shots.times[k]} box={shots.boxes[k]} />}
+                  <Spotlight l={l} box={shots.boxes[k]} />
                   <span className="ls-ring">{k + 1}</span>
                 </span>
                 <span className="ls-pick-name">
@@ -1304,6 +1305,19 @@ function LiveStill({ l, t, box }: { l: Lesson; t: number; box: ReturnType<typeof
     />
   );
 }
+/** Dims the card around its own dancer (lib/dancers.ts `spotlight`). */
+function Spotlight({ l, box }: { l: Lesson; box: ReturnType<typeof dancerBox> }) {
+  const s = spotlight(box, stillCrop(box, l.doc.source_video.width_px, l.doc.source_video.height_px));
+  if (!s) return null;
+  return (
+    <span
+      className="ls-spot"
+      aria-hidden="true"
+      style={{ left: `${s.x * 100}%`, top: `${s.y * 100}%`, width: `${s.width * 100}%`, height: `${s.height * 100}%` }}
+    />
+  );
+}
+
 export function useDancerShots(l: Lesson): DancerShots {
   const { doc } = l;
   // The detector sidecar is pipeline-internal and fetched only when some
