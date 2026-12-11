@@ -1389,6 +1389,101 @@ def get_job_detections(job_id: str) -> Response:
     return Response(content=body, media_type="application/json")
 
 
+# ---------------------------------------------------------------------------
+# "Someone missing? Show more people": everyone pass 1 saw who tools/
+# dancer_select.py left out of the main cast (milestones.build_extras), and a
+# way to add one of them to this lesson after the fact.
+# ---------------------------------------------------------------------------
+
+def _volume_read_gzip_json(volume: modal.Volume, path: str) -> Optional[dict]:
+    raw = _volume_read_bytes(volume, path)
+    return None if raw is None else json.loads(gzip.decompress(raw))
+
+
+def _extras_add_path(clip_id: str) -> str:
+    return f"/{clip_id}.extras-add.json"
+
+
+def _read_extras_add(clip_id: str) -> dict:
+    return _volume_read_json(results_volume, _extras_add_path(clip_id)) or {}
+
+
+def _write_extras_add(clip_id: str, track_id: int, entry: dict) -> None:
+    doc = _read_extras_add(clip_id)
+    doc[str(track_id)] = entry
+    _volume_write_bytes(_extras_add_path(clip_id), json.dumps(doc).encode())
+
+
+def _add_extra_track_fn():
+    """modal_app.add_extra_track, looked up per-call like `_reconstructor()`
+    so a redeploy is picked up without restarting this service."""
+    return modal.Function.from_name(APP_NAME, "add_extra_track")
+
+
+@app.get("/jobs/{job_id}/extras")
+def get_job_extras(job_id: str) -> dict:
+    """Thumbnails for the picker's "Someone missing? Show more people" link.
+
+    Unlike `/detections`, a clip with no crowd at all is a normal clip, not a
+    job that has not reached this stage yet, so this answers `{"extras": []}`
+    either way rather than 404 -- the web only shows the link once the list
+    isn't empty.
+
+    Each entry's `status` folds in a pending/finished
+    `POST .../extras/{track_id}` (`_read_extras_add`), so the picker can show
+    progress without a second endpoint: "available" (never asked for),
+    "queued", "processing", "added" or "failed".
+    """
+    clip_id = _clip_id_for(job_id)
+    _refuse_if_removed(clip_id)
+    doc = _volume_read_gzip_json(results_volume, f"/{clip_id}.extras.json.gz") or {}
+    added = _read_extras_add(clip_id)
+    fps = doc.get("fps") or 0.0
+    extras = [{
+        "id": e["id"],
+        "thumb": e["thumb"],
+        "seconds_on_screen": round(len(e["frames"]) / fps, 1) if fps else None,
+        "status": added.get(str(e["id"]), {}).get("state", "available"),
+    } for e in doc.get("extras", [])]
+    return {"extras": extras}
+
+
+class AddExtraResponse(BaseModel):
+    id: int
+    status: str
+
+
+@app.post("/jobs/{job_id}/extras/{track_id}", response_model=AddExtraResponse)
+def add_extra(job_id: str, track_id: int, http: Request) -> AddExtraResponse:
+    """Queue reconstruction + export of one extra into this lesson.
+
+    `modal_app.add_extra_track` is the GPU stage; it chains its own export
+    stage (export_extra_track_glb) once reconstruction succeeds, the same
+    shape run_clip -> export_clip_gltf already has. Rate-limited and charged
+    like any dispatch (`_limited`): this spends a real, if cheaper, GPU run.
+    Refuses a removed lesson, same as every other write path here. Idempotent
+    on a track already queued, processing or added -- a learner tapping
+    twice, or a client retrying a dropped response, costs one GPU run, not
+    two; a track that failed may be asked for again.
+    """
+    clip_id = _clip_id_for(job_id)
+    _refuse_if_removed(clip_id)
+    extras_doc = _volume_read_gzip_json(results_volume, f"/{clip_id}.extras.json.gz") or {}
+    if not any(e["id"] == track_id for e in extras_doc.get("extras", [])):
+        raise HTTPException(404, "No such extra for this lesson.")
+
+    existing = _read_extras_add(clip_id).get(str(track_id))
+    if existing and existing["state"] in ("queued", "processing", "added"):
+        return AddExtraResponse(id=track_id, status=existing["state"])
+
+    _limited(http, charge_as=(f"{job_id}:extra:{track_id}", clip_id))
+    _write_extras_add(clip_id, track_id,
+                      {"state": "queued", "requested_at": time.time(), "error": None})
+    call = _add_extra_track_fn().spawn(clip_id=clip_id, job_id=job_id, track_id=track_id)
+    print(f"[extras] {clip_id} track {track_id}: queued as {getattr(call, 'object_id', None)}")
+    return AddExtraResponse(id=track_id, status="queued")
+
+
 # R2 key -> monotonic time it was last seen to exist. Positive answers only, so
 # a GLB exported a moment ago is found at once. Deliberately NOT a cache of
 # the tombstone check below: assets are the lesson's actual bytes, and a
