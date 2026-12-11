@@ -393,6 +393,13 @@
   object-fit: fill;
   pointer-events: none;
 }
+/* Everything but this card's dancer, dimmed: side-by-side dancers share a crop. */
+.ls-spot {
+  position: absolute;
+  border-radius: 8px;
+  box-shadow: 0 0 0 999px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+}
 .ls-pick-img .ls-ring {
   z-index: 1;
 }
