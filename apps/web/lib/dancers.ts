@@ -11,6 +11,7 @@
  * number floating in the wrong place is worse than none.
  */
 import { jointWorldPosition } from "./footContact";
+import { detectionIndex, type Detections } from "./flow";
 import { lookupJoint } from "./regions";
 import { projectToFrameNorm, rootPlacementObserved, type MotionResult, type Rect } from "./motion";
 
@@ -74,6 +75,67 @@ export function dancerBox(doc: MotionResult, personIndex: number, sampleIndex: n
   }
   const padX = (x1 - x0) * 0.15 + 0.02, padY = (y1 - y0) * 0.1 + 0.02;
   return clampRect({ x: x0 - padX, y: y0 - padY, width: x1 - x0 + 2 * padX, height: y1 - y0 + 2 * padY });
+}
+
+/**
+ * `dancerBox`'s last resort when the clip gives it nothing to centre on --
+ * no world placement AND no hand/foot crop rects, which happens for real
+ * (motion.ts's `projectBoxToFrame` notes both null for most of the
+ * `failure-lesson` fixture). Without this every such dancer's card fell back
+ * to the SAME whole, un-cropped frame, so two unplaced dancers standing side
+ * by side got one identical "two-person" thumbnail (job_614ba56b…) instead
+ * of two different ones.
+ *
+ * The detector's own 2D keypoints (`GET /jobs/{job_id}/detections`,
+ * `lib/flow.ts`) are the one signal that is still THIS dancer's own and
+ * nobody else's even when the 3D solve failed for them: `track_id` (carried
+ * on every `persons[]` entry precisely so pipeline-internal ids like this one
+ * can still be matched up) finds their row, and the nearest sample with
+ * enough visible points becomes the box.
+ */
+export function detectionBox(det: Detections, trackId: number, atTime: number): Rect | null {
+  const dancer = det.dancers.find((d) => d.id === trackId);
+  if (!dancer || !dancer.points.length) return null;
+  const idx = detectionIndex(det, atTime);
+  const want = idx >= 0 ? idx : dancer.points.length - 1;
+
+  let best: ([number, number] | null)[] | null = null, bestDist = Infinity;
+  for (let i = 0; i < dancer.points.length; i++) {
+    const pts = dancer.points[i];
+    if (!pts || pts.filter((p) => p).length < 4) continue; // too few to trust as a box
+    const dist = Math.abs(i - want);
+    if (dist < bestDist) [best, bestDist] = [pts, dist];
+  }
+  if (!best) return null;
+
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of best) if (p) {
+    x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]);
+    x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]);
+  }
+  // COCO-17 starts at the shoulders: stretched up for the head, the same
+  // correction dancerBox's own hands/feet fallback makes and for the same
+  // reason -- these keypoints miss it too.
+  y0 = Math.max(0, y0 - (y1 - y0) * 0.35);
+  const padX = (x1 - x0) * 0.25 + 0.03, padY = (y1 - y0) * 0.1 + 0.03;
+  return clampRect({ x: x0 - padX, y: y0 - padY, width: x1 - x0 + 2 * padX, height: y1 - y0 + 2 * padY });
+}
+
+/**
+ * The picker's box for one dancer: `dancerBox`, falling back to
+ * `detectionBox` when the contract alone gave nothing AND the detector's
+ * sidecar happens to be available (it is pipeline-internal and not fetched
+ * just for this -- callers pass what they already have, or `null`).
+ */
+export function pickerBox(
+  doc: MotionResult,
+  personIndex: number,
+  sampleIndex: number,
+  det: Detections | null,
+): Rect | null {
+  const box = dancerBox(doc, personIndex, sampleIndex);
+  if (box || !det) return box;
+  return detectionBox(det, doc.persons[personIndex].track_id, doc.sample_times_s[sampleIndex]);
 }
 
 /**

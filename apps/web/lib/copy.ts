@@ -544,6 +544,15 @@ export const lesson = {
     change: "Change dancer",
     /** A toggle (aria-pressed): the other dancers, faint and grey, for the formation. */
     everyone: "Show everyone",
+    /** The quiet link to everyone the clip saw who was left out as background. */
+    showMore: "Someone missing? Show more people",
+    moreLead: "Everyone else this clip saw, not drawn in 3D so far.",
+    add: "Add",
+    adding: "Adding…",
+    added: "Added",
+    reload: "Reload the lesson to see them",
+    /** Non-retryable refusals come from the service as-is (e.g. "not seen clearly enough"); this is the retryable fallback. */
+    addFailed: "Could not add this person. Trying again may work.",
   },
 
   help: {

@@ -34,7 +34,7 @@ import {
 } from "../../../../packages/navigation/src/core";
 import { footContact, type FootContact } from "../../lib/footContact";
 import { tileGrid } from "../../lib/tiles";
-import { dancerBox, firstWellObserved, markerPoint, sideWord, stillCrop } from "../../lib/dancers";
+import { dancerBox, firstWellObserved, markerPoint, pickerBox, sideWord, stillCrop } from "../../lib/dancers";
 import {
   countLoop,
   countName,
@@ -59,7 +59,7 @@ import {
 import { lesson as copy, privacy } from "../../lib/copy";
 import { prefersReducedMotion } from "../../lib/reveal";
 import { CHECK_BEATS, CHECK_GAP_MS, soundTimingFrom, SYNC_MAX_MS, SYNC_MIN_MS } from "../../lib/metronome";
-import { unlockAudio, useCount, useFrameGrabs } from "./hooks";
+import { unlockAudio, useCount, useDetectionsFallback, useExtras, useFrameGrabs } from "./hooks";
 import { heardPerfMs } from "./audioClock";
 import { CountNumeral } from "./CountNumeral";
 import type { Lesson, PanelId } from "../LessonViewer";
@@ -1191,6 +1191,7 @@ export function DancerPicker({ l, shots }: { l: Lesson; shots: DancerShots }) {
             );
           })}
         </div>
+        <ShowMorePeople l={l} />
         <button
           type="button"
           className="ls-btn ls-accent ls-start"
@@ -1203,6 +1204,67 @@ export function DancerPicker({ l, shots }: { l: Lesson; shots: DancerShots }) {
           {copy.dancers.start}
         </button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * "Someone missing? Show more people" -- one quiet link under the main picker
+ * grid, hidden entirely when the clip has no one left out (the common case).
+ * Opening it reveals everyone tools/dancer_select.py treated as background,
+ * each a real still from the clip (same `thumb.box` the backend already
+ * computed, run through the same `useFrameGrabs` the main grid uses) with an
+ * Add button. DESIGN.md's "keep the learning UI clean" rule is why this is
+ * one link rather than always-visible cards: most lessons have nothing here.
+ */
+function ShowMorePeople({ l }: { l: Lesson }) {
+  const [open, setOpen] = useState(false);
+  const { extras, add } = useExtras(l.lessonId, l.pickerOpen);
+  const [errors, setErrors] = useState<Record<number, string>>({});
+  const requests = useMemo(() => extras.map((e) => ({ t: e.thumb.time, box: e.thumb.box })), [extras]);
+  const urls = useFrameGrabs(l.videoUrl, requests, open);
+
+  if (!extras.length) return null;
+  const anyAdded = extras.some((e) => e.status === "added");
+  return (
+    <div className="ls-more-people">
+      <button type="button" className="ls-more-people-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        {copy.dancers.showMore}
+      </button>
+      {open && (
+        <div className="ls-extras">
+          <p className="ls-muted">{copy.dancers.moreLead}</p>
+          <div className="ls-extras-grid">
+            {extras.map((e, k) => {
+              const busy = e.status === "queued" || e.status === "processing";
+              const done = e.status === "added";
+              return (
+                <div key={e.id} className="ls-extra">
+                  <span className="ls-extra-img" style={urls[k] ? { backgroundImage: `url(${urls[k]})` } : undefined} />
+                  <button
+                    type="button"
+                    className="ls-chip"
+                    disabled={busy || done}
+                    onClick={async () => {
+                      setErrors((prev) => ({ ...prev, [e.id]: "" }));
+                      const message = await add(e.id);
+                      if (message) setErrors((prev) => ({ ...prev, [e.id]: message }));
+                    }}
+                  >
+                    {busy ? copy.dancers.adding : done ? copy.dancers.added : copy.dancers.add}
+                  </button>
+                  {e.status === "failed" && <small className="ls-extra-error">{errors[e.id] || copy.dancers.addFailed}</small>}
+                </div>
+              );
+            })}
+          </div>
+          {anyAdded && (
+            <button type="button" className="ls-chip" onClick={() => window.location.reload()}>
+              {copy.dancers.reload}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1244,13 +1306,21 @@ function LiveStill({ l, t, box }: { l: Lesson; t: number; box: ReturnType<typeof
 }
 export function useDancerShots(l: Lesson): DancerShots {
   const { doc } = l;
+  // The detector sidecar is pipeline-internal and fetched only when some
+  // dancer's contract-only box came back null -- the common case (every
+  // dancer placed, or carrying hand/foot crop rects) never asks for it.
+  const needsFallback = useMemo(
+    () => l.multi && doc.persons.some((_, k) => !dancerBox(doc, k, firstWellObserved(doc, k))),
+    [doc, l.multi],
+  );
+  const det = useDetectionsFallback(l.lessonId, needsFallback);
   const requests = useMemo(
     () =>
       doc.persons.map((_, k) => {
         const i = firstWellObserved(doc, k);
-        return { t: doc.sample_times_s[i], box: dancerBox(doc, k, i) };
+        return { t: doc.sample_times_s[i], box: pickerBox(doc, k, i, det) };
       }),
-    [doc],
+    [doc, det],
   );
   const urls = useFrameGrabs(l.videoUrl, requests, l.multi);
   return { urls, boxes: requests.map((r) => r.box), times: requests.map((r) => r.t) };

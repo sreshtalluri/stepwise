@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Focus } from "../Stage3D";
 import {
   projectBoxToFrame,
@@ -16,6 +16,7 @@ import {
   type Vec3,
 } from "../../lib/motion";
 import { dancerBox, stillCrop } from "../../lib/dancers";
+import type { Detections } from "../../lib/flow";
 import { countAtTime, type CountGrid } from "../../../../packages/navigation/src/core";
 import { clicksAhead, type ClickMode } from "../../lib/metronome";
 import { audioContext, clockEvents, clockRef, syncStats } from "./audioClock";
@@ -503,6 +504,98 @@ export function useWakeLock(on: boolean) {
       void lock?.release().catch(() => {});
     };
   }, [on]);
+}
+
+/**
+ * The detector's 2D pass (`GET /jobs/{job_id}/detections`), fetched only once
+ * some dancer's picker box came back null (`enabled`) -- the common case
+ * never asks for it. `lib/dancers.ts`'s `pickerBox` is what actually falls
+ * back to it; this hook only gets the bytes. One attempt, silently null on
+ * failure: a missing fallback just means that dancer keeps the whole-frame
+ * still it already had, not a broken picker.
+ */
+export function useDetectionsFallback(jobId: string, enabled: boolean): Detections | null {
+  const [det, setDet] = useState<Detections | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/detections`, { cache: "no-store" });
+        if (!res.ok) return;
+        const body = (await res.json()) as Detections;
+        if (!cancelled && Array.isArray(body?.dancers) && Array.isArray(body.times)) setDet(body);
+      } catch {
+        // stays null: the picker keeps its whole-frame fallback
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId, enabled]);
+  return det;
+}
+
+/** `GET /jobs/{job_id}/extras` -- see services/motion-api/api.py. */
+export interface ExtraInfo {
+  id: number;
+  thumb: { time: number; box: Rect };
+  seconds_on_screen: number | null;
+  status: "available" | "queued" | "processing" | "added" | "failed";
+}
+
+/**
+ * "Someone missing? Show more people": everyone the clip saw who tools/
+ * dancer_select.py left out as background, and a way to ask for one of them
+ * to be added to this lesson.
+ *
+ * Fetched only once the picker is open (`enabled`), and re-fetched every few
+ * seconds only while something is actually `queued`/`processing` -- a learner
+ * who never opens this panel, or who opens it and asks for nothing, costs one
+ * request, not a standing poll.
+ */
+export function useExtras(jobId: string, enabled: boolean): { extras: ExtraInfo[]; add: (id: number) => Promise<string | null> } {
+  const [extras, setExtras] = useState<ExtraInfo[]>([]);
+  const inFlight = extras.some((e) => e.status === "queued" || e.status === "processing");
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/extras`, { cache: "no-store" });
+      if (!res.ok) return;
+      const body = (await res.json()) as { extras?: ExtraInfo[] };
+      if (Array.isArray(body?.extras)) setExtras(body.extras);
+    } catch {
+      // keeps the last good list; the toggle just stays as it was
+    }
+  }, [jobId]);
+
+  useEffect(() => {
+    if (enabled) void load();
+  }, [enabled, load]);
+
+  useEffect(() => {
+    if (!enabled || !inFlight) return;
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, [enabled, inFlight, load]);
+
+  async function add(id: number): Promise<string | null> {
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/extras/${id}`, { method: "POST" });
+      const body = (await res.json().catch(() => null)) as
+        | { id: number; status: ExtraInfo["status"] }
+        | { detail?: { error?: { message?: string } } }
+        | null;
+      if (!res.ok) return (body as { detail?: { error?: { message?: string } } } | null)?.detail?.error?.message ?? null;
+      const { status } = body as { id: number; status: ExtraInfo["status"] };
+      setExtras((prev) => prev.map((e) => (e.id === id ? { ...e, status } : e)));
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  return { extras, add };
 }
 
 /**
