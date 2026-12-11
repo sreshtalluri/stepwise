@@ -146,3 +146,22 @@ def test_a_failed_add_may_be_asked_for_again(api, spawns):  # noqa: F811
     resp = api.add_extra(JOB, 7, NO_REQUEST)
     assert resp.status == "queued"
     assert spawns == [{"clip_id": CLIP, "job_id": JOB, "track_id": 7}]
+
+
+def test_one_add_at_a_time_per_lesson(api, spawns):  # noqa: F811
+    _seed_lesson(api, CLIP, JOB)
+    _seed_extras(api)
+    assert api.add_extra(JOB, 7, NO_REQUEST).status == "queued"
+    with pytest.raises(HTTPException) as e:
+        api.add_extra(JOB, 9, NO_REQUEST)
+    assert e.value.status_code == 409 and len(spawns) == 1
+
+
+def test_no_add_while_the_lesson_is_still_being_made(api, spawns):  # noqa: F811
+    _seed_lesson(api, CLIP, JOB)
+    _seed_extras(api)
+    doc = json.loads(api.results_volume.files[f"/{JOB}.job-status.json"])
+    api.results_volume.files[f"/{JOB}.job-status.json"] = json.dumps({**doc, "state": "processing"}).encode()
+    with pytest.raises(HTTPException) as e:
+        api.add_extra(JOB, 7, NO_REQUEST)
+    assert e.value.status_code == 409 and spawns == []

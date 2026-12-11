@@ -1472,9 +1472,22 @@ def add_extra(job_id: str, track_id: int, http: Request) -> AddExtraResponse:
     if not any(e["id"] == track_id for e in extras_doc.get("extras", [])):
         raise HTTPException(404, "No such extra for this lesson.")
 
-    existing = _read_extras_add(clip_id).get(str(track_id))
+    adds = _read_extras_add(clip_id)
+    existing = adds.get(str(track_id))
     if existing and existing["state"] in ("queued", "processing", "added"):
         return AddExtraResponse(id=track_id, status=existing["state"])
+    # One writer per lesson: add_extra_track rewrites the clip's npz and the
+    # export rebuilds the whole MotionResult from it, so a second add running
+    # alongside (or the lesson's own export) would drop the other's person.
+    status = jobstore.read_status(results_volume, job_id, _clip_id_for)
+    if not status or status.get("state") != "succeeded":
+        raise HTTPException(409, detail={"error": {"code": "lesson_not_ready", "retryable": True,
+                                                   "message": "This lesson is still being made. Try again when it's ready."}})
+    stale = time.time() - 30 * 60  # a crashed add must not block the lesson forever
+    if any(v["state"] in ("queued", "processing") and (v.get("requested_at") or 0) > stale
+           for v in adds.values()):
+        raise HTTPException(409, detail={"error": {"code": "extra_in_progress", "retryable": True,
+                                                   "message": "Someone is already being added. Try again when they appear."}})
 
     _limited(http, charge_as=(f"{job_id}:extra:{track_id}", clip_id))
     _write_extras_add(clip_id, track_id,
