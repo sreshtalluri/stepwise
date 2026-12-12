@@ -47,6 +47,7 @@ function gitSha() {
 
 export default {
   reactStrictMode: true,
+  devIndicators: false, // Keep the tiny-screen speed control reachable in device tests.
   turbopack: { root: path.resolve(APP_DIR, "..", "..") },
 
   /**

@@ -2,7 +2,7 @@
 
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, useGLTF } from "@react-three/drei";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import { clone as cloneSkeleton } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { REGIONS, HAND_JOINTS, FOOT_JOINTS, lookupJoint } from "../lib/regions";
@@ -33,20 +33,10 @@ import {
 
 /* ----------------------------------------------------------------- materials */
 
-/**
- * DESIGN.md §10: toon, two-tone, no specular / rim / fresnel. The dark step sits at
- * 70% lightness of the accent, which is the shadow side the design specifies. The
- * two-tone break is load-bearing — a flat single fill reads as a bathroom pictogram.
- */
+/** Keep the stepped illustration style while revealing bent knees and
+ * crossed arms. Values are linear intensities, before the sRGB conversion. */
 function toonRamp(): THREE.DataTexture {
-  // Two tones: the shadow side is the accent at 70% lightness, per DESIGN.md §10.
-  //
-  // Four texels rather than two, and only to move the break. three samples the ramp
-  // at `dot(N,L) * 0.5 + 0.5`, so a two-texel ramp puts the terminator at dot = 0 —
-  // exactly on the silhouette, where it is invisible and the figure goes back to
-  // reading as one flat fill. Breaking at the 3/4 texel boundary puts it at dot = 0.5,
-  // about 60 degrees off the light, which is where a form-describing terminator sits.
-  const tex = new THREE.DataTexture(new Uint8Array([179, 179, 179, 255]), 4, 1, THREE.RedFormat);
+  const tex = new THREE.DataTexture(new Uint8Array([24, 34, 49, 69, 101, 149, 205, 255]), 8, 1, THREE.RedFormat);
   tex.minFilter = THREE.NearestFilter;
   tex.magFilter = THREE.NearestFilter;
   tex.wrapS = THREE.ClampToEdgeWrapping;
@@ -121,6 +111,8 @@ interface DancerProps {
   overlay?: boolean;
 }
 
+const contactCurves = new WeakMap<MotionResult, Map<string, number[]>>();
+
 function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, focusRef, glbUrl, look, overlay = false }: DancerProps) {
   const gltf = useGLTF(glbUrl);
   const ramp = useMemo(toonRamp, []);
@@ -181,7 +173,10 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
 
   // Material per region, rebuilt only when the colour or selection changes.
   const materials = useMemo(() => {
-    const accent = dancerColor(doc, personIndex, selectedIndex);
+    const accent = new THREE.Color(dancerColor(doc, personIndex, selectedIndex));
+    const hsl = accent.getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace);
+    // Lift dark sampled clothes and secondary swatches off the charcoal floor.
+    if (look === "solo" && hsl.l < .54) accent.setHSL(hsl.h, hsl.s, .56, THREE.SRGBColorSpace);
     if (look === "faint") {
       // Context, not a second lesson: neutral grey, see-through, one surface for
       // seen and unsure alike (the hatch would be noise at this opacity).
@@ -194,6 +189,16 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
     };
   }, [doc, personIndex, selectedIndex, ramp, look]);
 
+  useEffect(() => () => {
+    for (const mat of new Set(Object.values(materials))) mat.dispose();
+  }, [materials]);
+  useEffect(() => () => {
+    ramp.dispose();
+    stubs.forEach((m) => {
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    });
+  }, [ramp, stubs]);
   const lastIndex = useRef(-1);
   const from = useMemo(() => drawFrom(doc, personIndex), [doc, personIndex]);
 
@@ -254,6 +259,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
     return { normal: new THREE.Vector3(...plane.normal).normalize(), point: new THREE.Vector3(...plane.point), feet };
   }, [doc, placed, regionMeshes, overlay]);
   const lift = useRef<number[] | null>(null);
+  const invalidate = useThree((s) => s.invalidate);
 
   /**
    * Lowest drawn sole along the floor normal, relative to the root bone, in the
@@ -264,38 +270,60 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
     const place = placeRef.current!;
     const { normal, feet } = floor!;
     place.updateMatrixWorld(true);
-    const rootAt = place.worldToLocal(rootBone!.getWorldPosition(scratch.current)).dot(normal);
+    // Placement is translation only. The same translation appears in every
+    // vertex and the root, so it cancels. Reusing the posed world matrices
+    // avoids updating and inverting the whole chain for every sole vertex.
+    const rootAt = scratch.current.setFromMatrixPosition(rootBone!.matrixWorld).dot(normal);
     let low = Infinity;
     const v = vertex.current;
     for (const mesh of feet) {
       const count = mesh.geometry.attributes.position.count;
       for (let i = 0; i < count; i++) {
-        low = Math.min(low, place.worldToLocal(mesh.localToWorld(mesh.getVertexPosition(i, v))).dot(normal));
+        low = Math.min(low, mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld).dot(normal));
       }
     }
     return low - rootAt;
   };
   const vertex = useRef(new THREE.Vector3());
 
-  // Once per clip, after the action is playing (the effect above): pose every sample,
-  // measure the sole against the floor at the placed root, derive the lift.
+  // Precompute in small slices. On longer clips a synchronous sweep through
+  // every skinned vertex can otherwise block playback for several seconds.
   useEffect(() => {
     lift.current = null;
     if (!floor || !rootBone || !placeRef.current) return;
-    const gaps = doc.sample_times_s.map((t, k) => {
-      mixer.setTime(t);
-      const root = new THREE.Vector3(...(doc.persons[personIndex].root_trajectory[k].position as Vec3));
-      return root.sub(floor.point).dot(floor.normal) + soleBelowRoot();
-    });
-    lift.current = soleLift(gaps);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- soleBelowRoot only reads refs and `floor`
-  }, [doc, personIndex, floor, rootBone, mixer, clip]);
+    const key = personIndex + ":" + mirrored;
+    const cache = contactCurves.get(doc) ?? new Map<string, number[]>();
+    contactCurves.set(doc, cache);
+    const gaps: number[] = [];
+    let frame = 0;
+    const run = () => {
+      const cached = cache.get(key);
+      if (cached) { lift.current = cached; invalidate(); return; }
+      const root = new THREE.Vector3();
+      const start = performance.now();
+      while (gaps.length < doc.sample_times_s.length && performance.now()-start < 3) {
+        const i = gaps.length;
+        mixer.setTime(Math.min(doc.sample_times_s[i], Math.max(0, clip.duration - 1e-6)));
+        root.fromArray(doc.persons[personIndex].root_trajectory[i].position);
+        gaps.push(root.sub(floor.point).dot(floor.normal) + soleBelowRoot());
+      }
+      if (gaps.length === doc.sample_times_s.length) {
+        lift.current = soleLift(gaps);
+        cache.set(key, lift.current);
+        invalidate();
+      } else frame = requestAnimationFrame(run);
+    };
+    run();
+    return () => cancelAnimationFrame(frame);
+  }, [doc, personIndex, mirrored, floor, rootBone, mixer, clip]);
 
   useFrame((_, delta) => {
     // Not drawn and never the selected one (so no focus box to write): skip the work.
     if (look === "hidden") return;
     const t = Math.max(timeRef.current ?? 0, from);
-    mixer.setTime(t);
+    // A GLTF action repeats at its duration by default. Hold its final pose
+    // between the last sampled frame and the end of the source video.
+    mixer.setTime(Math.min(t, Math.max(0, clip.duration - 1e-6)));
 
     // Placement BEFORE anything reads a world position: the focus box below, and
     // through it the follow camera and the video pane's crop, are all supposed to
@@ -318,7 +346,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
       place.worldToLocal(rootBone.getWorldPosition(scratch.current));
       place.position.set(world[0] - scratch.current.x, world[1] - scratch.current.y, world[2] - scratch.current.z);
 
-      if (floor && lift.current) {
+      if (floor) {
         // The per-sample lift, lerped on the same clock as the pose and the root,
         // then checked against the live sole: the mixer lerps rotations between
         // samples, so a foot can dip between two samples that each clear the floor.
@@ -326,7 +354,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
         const i = sampleIndexAt(times, t);
         const span = i + 1 < times.length ? times[i + 1] - times[i] : 0;
         const u = span > 0 ? Math.min(Math.max((t - times[i]) / span, 0), 1) : 0;
-        const planned = lift.current[i] + ((lift.current[i + 1] ?? lift.current[i]) - lift.current[i]) * u;
+        const planned = lift.current ? lift.current[i] + ((lift.current[i + 1] ?? lift.current[i]) - lift.current[i]) * u : 0;
         const height = scratch.current.set(...world).sub(floor.point).dot(floor.normal) + soleBelowRoot();
         place.position.addScaledVector(floor.normal, Math.max(planned, -height));
       }
@@ -457,7 +485,7 @@ function Floor({ doc }: { doc: MotionResult }) {
           foot that shows up cut here is a real regression, not a thing to hide. */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <circleGeometry args={[18, 64]} />
-        <meshStandardMaterial color="#8E8071" roughness={0.95} metalness={0} />
+        <meshStandardMaterial color="#554D47" roughness={0.95} metalness={0} />
       </mesh>
     </group>
   );
@@ -541,16 +569,13 @@ function Lights({ doc, grounded }: { doc: MotionResult; grounded: boolean }) {
   });
   return (
     <>
-      {/* Intensities are deliberately low and sum to ~1.1. A toon ramp only shows its
-          break while the lit side is below clipping — turn these up and the two-tone
-          collapses into one flat fill, which is the pictogram failure mode. */}
-      <ambientLight intensity={0.18} />
+      <hemisphereLight color="#fffaf0" groundColor="#b2b1c6" intensity={.98} />
       <directionalLight
         ref={key}
         position={rig.position}
-        intensity={grounded ? 0.3 : 0.5}
+        intensity={grounded ? 1.65 : 1.5}
         castShadow={grounded}
-        shadow-mapSize={[2048, 2048]}
+        shadow-mapSize={[1024, 1024]}
         shadow-bias={-0.0015}
         shadow-normalBias={0.02}
         // Wide enough for several dancers side by side, and for a dancer who
@@ -562,7 +587,7 @@ function Lights({ doc, grounded }: { doc: MotionResult; grounded: boolean }) {
         shadow-camera-near={0.5}
         shadow-camera-far={rig.far}
       />
-      <directionalLight ref={fill} intensity={0.68} />
+      <directionalLight ref={fill} intensity={1.65} />
     </>
   );
 }
@@ -743,6 +768,27 @@ function ViewRig({
 
 /* --------------------------------------------------------------- the canvas */
 
+/** The decoder advances independently of React. A still pose need not
+ * spend GPU time redrawing several views while the learner inspects it.
+ * OrbitControls also invalidates its canvas on a gesture. */
+function ClockFrames({ timeRef }: { timeRef: RefObject<number> }) {
+  const invalidate = useThree((s) => s.invalidate);
+  useEffect(() => {
+    let last = -1;
+    let raf = 0;
+    const tick = () => {
+      if (last !== timeRef.current) {
+        last = timeRef.current;
+        invalidate();
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(raf);
+  }, [timeRef, invalidate]);
+  return null;
+}
+
 export interface Stage3DProps {
   doc: MotionResult;
   selectedIndex: number;
@@ -805,12 +851,13 @@ export default function Stage3D({
 
   return (
     <Canvas
-      shadows
+      frameloop="demand"
+      shadows="percentage"
       /* `flat` = NoToneMapping. R3F defaults to ACES filmic, which rolls the toon
          ramp's hard terminator into a smooth gradient — the two-tone break, which is
          the whole reason the figure does not read as a pictogram, does not survive it. */
       flat
-      dpr={[1, 2]}
+      dpr={[1, 1.65]}
       camera={{ fov: 34, position: [0, 1.4, 3.2] }}
       onDoubleClick={() => {
         onResetView?.();
@@ -824,10 +871,15 @@ export default function Stage3D({
       {!overlay && <color attach="background" args={["#1C1917"]} />}
       {/* The far edge of the floor dissolving into the backdrop IS the horizon. */}
       {!overlay && <fog attach="fog" args={["#1C1917", 9, 24]} />}
+      <ClockFrames timeRef={timeRef}/>
       <Lights doc={doc} grounded={!overlay && doc.grounding.status === "grounded"} />
       {!overlay && <Floor doc={doc} />}
       {overlay && <SourceCamera doc={doc} />}
-      {doc.persons.map((person, i) => (
+      {/* Suspend the dancers inside the WebGL root. Suspending the whole
+          canvas during GLB fetch can tear down a context that is still on
+          screen when the first frame resolves. */}
+      <Suspense fallback={null}>
+      {doc.persons.map((person, i) => (showEveryone || i === selectedIndex) && glbUrls[i] && (
         <Dancer
           key={person.person_id}
           doc={doc}
@@ -842,6 +894,7 @@ export default function Stage3D({
           overlay={overlay}
         />
       ))}
+      </Suspense>
       {/* No `selectedIndex` in the key any more: a remount is a hard cut, and with
           follow on a nearby dancer should be glided to instead. ViewRig decides. */}
       {!overlay && <ViewRig

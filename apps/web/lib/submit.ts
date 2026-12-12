@@ -133,7 +133,7 @@ export async function submitFile(
     // Not revoked: the processing screen plays this immediately, so there is
     // no dead time while the job runs (DESIGN.md §7c).
     // With replacement music use the prepared clip, never the original song.
-    if (!audio && document.createElement("video").canPlayType(file.type)) {
+    if (!audio && file.size <= 64 * 1024 * 1024 && document.createElement("video").canPlayType(file.type)) {
       rememberLocalClip(jobId, URL.createObjectURL(file));
     }
     return { jobId };

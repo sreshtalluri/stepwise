@@ -42,7 +42,7 @@ export default function SyncReadout() {
     <pre
       onClick={() => void navigator.clipboard?.writeText(`${text}\n${navigator.userAgent}`).catch(() => {})}
       style={{
-        position: "fixed", left: 8, top: 8, zIndex: 9999, margin: 0, padding: "6px 8px", borderRadius: 6,
+        position: "fixed", left: 8, top: "12dvh", zIndex: 9999, margin: 0, padding: "6px 8px", borderRadius: 6,
         background: "rgba(0,0,0,.78)", color: "#fff", font: "11px/1.35 ui-monospace, monospace", pointerEvents: "auto",
       }}
     >

@@ -104,7 +104,8 @@ let browser: ReturnType<typeof createAnalytics> | null | undefined;
 
 function instance() {
   if (browser !== undefined) return browser;
-  if (typeof window === "undefined" || optedOut(navigator as Navigator & { globalPrivacyControl?: boolean })) {
+  if (process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_STUDIO_PREVIEW === "1" ||
+      typeof window === "undefined" || optedOut(navigator as Navigator & { globalPrivacyControl?: boolean })) {
     return (browser = null);
   }
   browser = createAnalytics(beacon);
@@ -116,9 +117,11 @@ function instance() {
 }
 
 export function track(name: EventName, props?: Props, lesson?: string) {
+  if (lesson?.startsWith("local-")) return;
   instance()?.track(name, props, lesson);
 }
 
 export function addPlay(seconds: number, lesson?: string) {
+  if (lesson?.startsWith("local-")) return;
   instance()?.addPlay(seconds, lesson);
 }

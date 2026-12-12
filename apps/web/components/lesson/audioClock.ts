@@ -156,7 +156,10 @@ function decode(ctx: AudioContext, urls: readonly string[]): Promise<Float32Arra
         const left = buf.getChannelData(0);
         return [left, buf.numberOfChannels > 1 ? buf.getChannelData(1) : left];
       });
-    p.catch(() => decoded.delete(url));
+    p.catch(() => { if (decoded.get(url) === p) decoded.delete(url); });
+    // Keep strict-mode remounts cheap without retaining the uncompressed
+    // samples of every three-minute lesson visited in this tab.
+    decoded.clear();
     decoded.set(url, p);
   }
   return p;

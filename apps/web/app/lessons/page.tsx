@@ -41,7 +41,7 @@ export default function MyLessonsPage() {
           <ul className={s.list}>
             {list.map((l) => (
               <li key={l.id} className={s.item}>
-                <Link href={`/lesson/${encodeURIComponent(l.id)}`} className={s.open}>
+                <Link href={`/${l.pending ? "job" : "lesson"}/${encodeURIComponent(l.id)}`} className={s.open}>
                   {l.thumb ? (
                     // eslint-disable-next-line @next/next/no-img-element -- a data: URL, nothing to optimise
                     <img src={l.thumb} alt="" className={s.thumb} />
@@ -51,7 +51,7 @@ export default function MyLessonsPage() {
                   <span>
                     <span className={s.title}>{l.title}</span>
                     <span className="meta">
-                      {copy.duration(l.durationS)} · {copy.dancers(l.dancers)} · {copy.opened}{" "}
+                      {copy.duration(l.durationS)} · {l.pending ? "Open progress" : copy.dancers(l.dancers)} · {copy.opened}{" "}
                       {fmtDate(l.lastOpened)}
                     </span>
                   </span>

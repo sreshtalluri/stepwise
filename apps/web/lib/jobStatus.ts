@@ -76,6 +76,8 @@ const CLIP_KEY = "stepwise.localclip.";
 
 export function rememberLocalClip(jobId: string, blobUrl: string): void {
   try {
+    const previous = localClipUrl(jobId);
+    if (previous && previous !== blobUrl) URL.revokeObjectURL(previous);
     sessionStorage.setItem(CLIP_KEY + jobId, blobUrl);
   } catch {
     /* fall back to the served copy */
@@ -84,10 +86,19 @@ export function rememberLocalClip(jobId: string, blobUrl: string): void {
 
 export function localClipUrl(jobId: string): string | null {
   try {
-    return sessionStorage.getItem(CLIP_KEY + jobId);
+    const raw = sessionStorage.getItem(CLIP_KEY + jobId);
+    return raw?.startsWith("blob:" + window.location.origin + "/") ? raw : null;
   } catch {
     return null;
   }
+}
+
+export function releaseClip(jobId: string) {
+  try {
+    const url = localClipUrl(jobId);
+    if (url) URL.revokeObjectURL(url);
+    sessionStorage.removeItem(CLIP_KEY + jobId);
+  } catch { /* storage blocked */ }
 }
 
 export type JobFeed =

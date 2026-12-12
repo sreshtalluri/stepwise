@@ -21,6 +21,7 @@ export interface SavedLesson {
   title: string;
   durationS: number;
   dancers: number;
+  pending?: boolean;
   /** ms since epoch */
   lastOpened: number;
   /** data:image/jpeg URL, absent when the frame could not be read (e.g. CORS-tainted). */

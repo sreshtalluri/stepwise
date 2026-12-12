@@ -1,15 +1,6 @@
-/**
- * The processing screen's arithmetic, pure so `test/flow.test.ts` covers it
- * without a DOM.
- *
- * No count grid lives here any more. The screen used to turn
- * `milestones.counts` into an early 8-count practice on the raw video; the
- * owner removed it (2026-09-23) because those early counts were often off the
- * beat and put count 1 on the intro. The helpers for it (gridFromCounts,
- * eightAt, eightTimes, the count strip) are in git history before the A2
- * build, for when count 1 is reliable enough to bring the practice back.
- */
+/** Processing milestones, early counts and detector keypoints. */
 import type { LoopSpan } from "../../../packages/navigation/src/core";
+import type { MotionResult } from "./motion";
 import type { JobStatus } from "./jobStatus";
 import { processing as copy } from "./copy";
 
@@ -130,3 +121,26 @@ export const COCO_BONES: [number, number][] = [
   [5, 7], [7, 9], [6, 8], [8, 10], [5, 6], [5, 11], [6, 12], [11, 12],
   [11, 13], [13, 15], [12, 14], [14, 16],
 ];
+
+type EarlyCounts = NonNullable<JobStatus["milestones"]>["counts"];
+
+/** Only delivered evidence is shown. In particular an absent proposal
+ * never gives the placeholder tempo a detector confidence. */
+export function earlyProposal(c: EarlyCounts, duration: number): MotionResult["proposed_counts"] {
+  if (!c || !Number.isFinite(c.bpm + c.count_one_s + c.seconds_per_count + c.confidence)
+      || c.seconds_per_count < .04 || c.seconds_per_count > 60) return;
+  return {
+    ...c, count_total: Math.max(1, Math.ceil((duration-c.count_one_s)/c.seconds_per_count)),
+    count_one_confidence: c.count_one_confidence ?? 0,
+    alternates: [], warnings: [], count_one_source: "detector",
+  };
+}
+
+export function isDetections(input: unknown): input is Detections {
+  const d = input as Partial<Detections> | null;
+  return !!d && !!d.fps && d.fps > 0 && !!d.height && d.height > 0 && !!d.width && d.width > 0 &&
+    Array.isArray(d.times) && d.times.length > 0 && Array.isArray(d.dancers) &&
+    d.dancers.every((p) => Number.isInteger(p?.id) && Array.isArray(p.points) && p.points.length === d.times?.length) &&
+    (d.routines == null || (Array.isArray(d.routines) &&
+      d.routines.every((r) => Number.isInteger(r?.lead) && Array.isArray(r.members))));
+}

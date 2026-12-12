@@ -41,7 +41,8 @@ export const LESSONS: Record<string, { title: string }> = EXAMPLES_ENABLED ? FIX
 export function lessonIdFromLink(text: string): string | null {
   const m = text.trim().match(/\/(?:lesson|job)\/([^/?#\s]+)/);
   if (!m) return null;
-  const id = decodeURIComponent(m[1]);
+  let id: string;
+  try { id = decodeURIComponent(m[1]); } catch { return null; }
   return Object.hasOwn(LESSONS, id) ? null : id;
 }
 

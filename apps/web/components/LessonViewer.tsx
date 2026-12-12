@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Focus } from "./Stage3D";
+import { castOf, readDancer } from "../lib/performers";
+import { edges, fromSeconds, shiftedLoop, strideTo } from "../lib/transport";
+import { type Detections } from "../lib/flow";
 import { defaultPersonIndex, sourceAspect, type MotionResult } from "../lib/motion";
 import { load, openingStructure, save } from "../lib/structure";
 import { parseHandoff } from "../lib/flow";
@@ -38,20 +40,18 @@ import {
   currentCount,
   eightStartCount,
   timeOfCount,
-  loopTimesS,
   nudgeCountOne,
   setCountOne,
   tapOnOne,
   timelineEndS,
 } from "../../../packages/navigation/src/core";
 import type { LessonStructure, LoopSpan } from "../../../packages/navigation/src/core";
-import { PHONE_QUERY, unlockAudio, useMedia, useMetronome, useVideoClock, useVideoCrop } from "./lesson/hooks";
-import { useAudioClock } from "./lesson/audioClock";
+import { PHONE_QUERY, unlockAudio, useMedia, useMetronome, useVideoClock } from "./lesson/hooks";
+import { clockRef, useAudioClock } from "./lesson/audioClock";
 import SyncReadout from "./lesson/SyncReadout";
-import DesktopLesson from "./lesson/DesktopLesson";
-import PhoneLesson from "./lesson/PhoneLesson";
+import Studio from "./lesson/Studio";
 import { addPlay, referrerHost, track } from "../lib/analytics";
-import "./lesson/lesson.css";
+import "./lesson/studio.css";
 
 /** Where a loop came from, for `loop_created` (lib/analytics.ts). */
 export type LoopVia = "drag" | "count" | "marker" | "preset" | "step" | "handoff" | "other";
@@ -69,19 +69,15 @@ function useOnChange<T>(value: T, fn: (v: T) => void) {
   }, [value]);
 }
 
-/**
- * The lesson page's one state, shared by two compositions (DESIGN.md §6: phone and
- * desktop are different layouts, not one stretched). Same URL for both; the phone one
- * is switched in on narrow or sideways screens, and both read and write only this.
- *
- * One mode, nothing forced: the whole dance plays with its counts until the learner
- * drags a loop across the timeline (or taps a shortcut), a speed, optionally Build up
- * and a click on the counts, and follow. There is exactly one clock — the `<video>` — and one
- * loop, applied inside it (`useVideoClock`); build-up and the full-speed ticks count
- * that clock's loop passes.
- */
+/** A single player stays mounted across rotation, count and mesh delivery. */
 export interface LessonViewerProps {
-  doc: MotionResult;
+  doc: MotionResult | null;
+  meta?: { width: number; height: number; durationS: number; counts?: MotionResult["proposed_counts"] };
+  detections?: Detections | null;
+  status?: React.ReactNode;
+  local?: boolean;
+  /** Avoid decoding a full-size video when no separate song is ready. */
+  nativeAudio?: boolean;
   title: string;
   videoUrl: string;
   /** The song on its own (lib/lessons.ts `audioUrl`); the video's audio when absent. */
@@ -92,7 +88,7 @@ export interface LessonViewerProps {
   glbUrls: string[];
   /** Scope for the learner's counts, parts, full-speed ticks and dancer. */
   lessonId: string;
-  /** "⋯" menu entries. Wired by the host once those flows exist; absent = shown disabled. */
+  /** Host actions for credited, saved and removable lessons. */
   onRemoveFromMyLessons?: () => void;
   onReportOrRemove?: () => void;
 }
@@ -126,7 +122,7 @@ export default function LessonViewer(props: LessonViewerProps) {
   const l = useLesson(props, phone);
   return (
     <>
-      {phone ? <PhoneLesson l={l} /> : <DesktopLesson l={l} />}
+      <Studio l={l} />
       <SyncReadout />
     </>
   );
@@ -135,18 +131,32 @@ export default function LessonViewer(props: LessonViewerProps) {
 export type Lesson = ReturnType<typeof useLesson>;
 
 function useLesson(
-  { doc, title, videoUrl, audioUrl = null, credit = null, glbUrls, lessonId, onRemoveFromMyLessons, onReportOrRemove }: LessonViewerProps,
+  { doc, meta, detections = null, status, local = false, nativeAudio = false, title, videoUrl, audioUrl = null, credit = null, glbUrls, lessonId, onRemoveFromMyLessons, onReportOrRemove }: LessonViewerProps,
   phone: boolean,
 ) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
-  const endS = useMemo(() => timelineEndS(doc.sample_times_s), [doc]);
+  const endS = meta?.durationS || (doc ? timelineEndS(doc.sample_times_s) : 0);
+  const proposal = doc?.proposed_counts ?? meta?.counts;
+  const [error, setError] = useState("");
+  const attemptPlay = useCallback(() => {
+    if (!video) return;
+    unlockAudio();
+    setError("");
+    void video.play().catch((e) => {
+      if (e.name !== "AbortError") setError(e.name === "NotAllowedError" ?
+        "Press play to start the video." : "Couldn’t play this video. Check the file format or reload the lesson.");
+    });
+  }, [video]);
   useEffect(() => track("lesson_opened", { ref: referrerHost(document.referrer, location.hostname) }, lessonId), [lessonId]);
 
   // ---- counts and parts: the proposal until the learner edits; manual always wins.
-  const opening = useMemo(() => openingStructure(doc, endS), [doc, endS]);
+  const opening = useMemo(() => openingStructure({ proposed_counts: proposal }, endS), [proposal, endS]);
   const [structure, setStructure] = useState<LessonStructure>(opening.structure);
   const [authored, setAuthored] = useState(false);
   const [restored, setRestored] = useState(false);
+  // The same proposal can arrive repeatedly as job status is polled.
+  const signature = JSON.stringify(opening.structure.grid);
+  const applied = useRef(signature);
   useEffect(() => {
     const saved = load(lessonId, endS);
     if (saved) {
@@ -173,60 +183,62 @@ function useLesson(
   /** "music" = proposed and untouched, so still a guess; "weak" = a poor guess; "none" = placeholder. */
   const countsFrom: "hand" | "music" | "weak" | "none" = authored
     ? "hand"
-    : !doc.proposed_counts
+    : !proposal
       ? "none"
-      : doc.proposed_counts.confidence < 0.5
+      : proposal.confidence < 0.5
         ? "weak"
         : "music";
   /** The tracker does not know which beat is 1 (a guess, not just a proposal). Lessons
    * from before `count_one_confidence` existed carry none and read as before. */
-  const oneUnsure = !authored && (doc.proposed_counts?.count_one_confidence ?? 1) < ONE_SURE;
+  const oneUnsure = !authored && proposal?.count_one_source !== "owner" &&
+    ((proposal?.count_one_confidence ?? 1) < ONE_SURE || proposal?.phrase_contrast === 0);
   /** A person (the owner, via /owner) checked which beat is 1 on this lesson, so
    * "count 1 is a guess" would no longer be true. */
-  const oneChecked = !authored && doc.proposed_counts?.count_one_source === "owner";
+  const oneChecked = !authored && proposal?.count_one_source === "owner";
 
   // ---- the loop: any run of counts, or null for the whole dance
   const eights = useMemo(() => eightsOf(structure), [structure]);
   const total = structure.grid.countTotal;
-  const [loop, setLoopState] = useState<LoopSpan | null>(null);
+  // Seconds are stable across model updates. Derive the count label against
+  // the current grid synchronously, never book a frame on stale count edges.
+  const [range, setRange] = useState<[number, number] | null>(null);
+  const loop = useMemo(() => range ? fromSeconds(structure.grid, ...range) : null, [range, structure]);
   const [loopLen, setLoopLenState] = useState(DEFAULT_LOOP_LENGTH);
   useEffect(() => setLoopLenState(loadLoopLength(lessonId)), [lessonId]);
   const [speedPick, setSpeed] = useState(1);
   const [buildUp, setBuildUpState] = useState(false);
   const [passes, setPasses] = useState(0);
   const [holdSlow, setHoldSlow] = useState(false);
-  const speed = holdSlow ? 0.5 : buildUp && loop ? buildUpSpeed(passes) : speedPick;
+  const rate = buildUp && loop ? buildUpSpeed(passes) : speedPick;
+  const speed = holdSlow ? Math.min(rate, 0.5) : rate;
   const [done, setDone] = useState<Set<number>>(new Set());
   useEffect(() => setDone(loadDone(lessonId)), [lessonId]);
 
-  // ---- dancer
-  const multi = doc.persons.length > 1;
-  const [selected, setSelected] = useState(() => defaultPersonIndex(doc));
+  // Track IDs survive the change from 2D detections to a subset of 3D models.
+  const cast = useMemo(() => castOf(doc, detections), [doc, detections]);
+  const multi = cast.ids.length > 1;
+  const [choice, setChoice] = useState<number | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const offered = useRef(false);
+  const fallback = useMemo(() => doc?.persons.length ? doc.persons[defaultPersonIndex(doc)]?.track_id : undefined, [doc]);
+  const trackId = choice !== null && cast.ids.includes(choice) ? choice :
+    (cast.routines.find((r) => fallback !== undefined && r.members.includes(fallback))?.lead ?? cast.ids[0] ?? null);
+  const selected = doc?.persons.findIndex((p) => p.track_id === trackId) ?? -1;
+  const canMesh = selected >= 0 && !!glbUrls[selected];
   useEffect(() => {
-    if (!multi) return;
-    let stored: string | null = null;
-    try {
-      stored = window.localStorage.getItem(DANCER_KEY(lessonId));
-    } catch {
-      /* private mode: ask every time */
-    }
-    const i = doc.persons.findIndex((p) => p.person_id === stored);
-    if (i >= 0) setSelected(i);
-    else setPickerOpen(true);
-  }, [multi, doc, lessonId]);
-  const chooseDancer = useCallback(
-    (i: number) => {
-      setSelected(i);
-      track("dancer_picked", { persons: doc.persons.length, index: i }, lessonId);
-      try {
-        window.localStorage.setItem(DANCER_KEY(lessonId), doc.persons[i].person_id);
-      } catch {
-        /* see above */
-      }
-    },
-    [doc, lessonId],
-  );
+    if (!multi || offered.current) return;
+    offered.current = true;
+    const stored = readDancer(lessonId);
+    if (stored !== null && cast.ids.includes(stored)) setChoice(stored);
+    else if (cast.routines.length > 1 && (!video || video.paused)) setPickerOpen(true);
+  }, [multi, cast, lessonId, video]);
+  const chooseDancer = useCallback((id: number) => {
+    if (!cast.ids.includes(id)) return;
+    setChoice(id);
+    setPickerOpen(false);
+    track("dancer_picked", { persons: cast.ids.length, index: cast.ids.indexOf(id) }, lessonId);
+    try { localStorage.setItem(DANCER_KEY(lessonId), "person_" + id); } catch { /* session only */ }
+  }, [cast, lessonId]);
   // The other dancers' meshes, faint. Off by default so the 3D is one body to copy.
   const [showEveryone, setShowEveryoneState] = useState(false);
   useEffect(() => {
@@ -249,16 +261,17 @@ function useLesson(
   );
 
   // ---- the source frame's shape: a 9:16 short and a 16:9 YouTube clip lay out differently.
-  const aspect = useMemo(() => sourceAspect(doc), [doc]);
+  const aspect = doc ? sourceAspect(doc) : meta ? meta.width / meta.height : 1;
   /** Square or wider: on a phone the video goes full-width on top with the 3D under it. */
   const wide = aspect >= 1;
 
-  // ---- views: the top bar's toggles, tiled. The mesh on the video, plus the front on a
-  // desktop — and on a phone too when the clip is wide, since the 3D fills the space under it.
   const maxPanels = phone ? MAX_PANELS.phone : MAX_PANELS.desk;
-  const [panelPicks, setPanels] = useState<PanelId[]>(phone && !wide ? ["overlay"] : ["overlay", "front"]);
+  const [panelPicks, setPanels] = useState<PanelId[]>(["video"]);
+  useEffect(() => {
+    if (!canMesh) setPanels(["video"]);
+  }, [canMesh]);
   // Rotating a desktop-sized pick onto a phone keeps the picks, just draws the first two.
-  const picks = panelPicks.slice(0, maxPanels);
+  const picks: PanelId[] = canMesh ? panelPicks.slice(0, maxPanels) : ["video"];
   const panels = PANELS.filter((p) => picks.includes(p));
   // The view a full grid just turned off to make room, said for a moment under the bar.
   const [bumped, setBumped] = useState<PanelId | null>(null);
@@ -276,23 +289,18 @@ function useLesson(
     },
     [maxPanels, picks, lessonId],
   );
+  const recoverVideo = useCallback(() => setPanels(["video"]), []);
   const [mirrored, setMirrored] = useState(false);
+  const [trace, setTrace] = useState(false);
   const [follow, setFollow] = useState(true);
-  const [absent, setAbsent] = useState<string[]>([]);
-  const focusRef = useRef<Focus | null>(null);
   useEffect(() => {
-    // A camera that pans through a scene is the motion reduced-motion exists for.
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) setFollow(false);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) setFollow(false);
   }, []);
+  const [absent, setAbsent] = useState<string[]>([]);
 
-  // ---- the clock and its loop
-  const loopTimes = (s: LoopSpan | null): [number, number] | null => {
-    if (!s) return null;
-    const [a, b] = loopTimesS(structure.grid, s);
-    return [Math.max(0, a), Math.min(b, endS)];
-  };
+  const loopTimes = (span: LoopSpan | null) => edges(structure.grid, span, endS);
   const loopRef = useRef<[number, number] | null>(null);
-  loopRef.current = loopTimes(loop);
+  loopRef.current = range;
   const onWrapRef = useRef<(() => void) | null>(null);
   const { timeRef, meshTimeRef, smoothTimeRef, displayTime } = useVideoClock(video, loopRef, onWrapRef);
   const [playing, setPlayingState] = useState(false);
@@ -317,6 +325,13 @@ function useLesson(
     return () => (window.clearInterval(id), tick());
   }, [playing, lessonId]);
 
+  // Preserve the exact seconds of a learner's loop when detector results arrive.
+  // User tempo edits share the same path so a tap on 1 never moves their video.
+  useEffect(() => {
+    if (!restored || applied.current === signature) return;
+    applied.current = signature;
+    if (!authored) setStructure(opening.structure);
+  }, [restored, authored, signature, opening]);
   // One pass of the loop: build-up steps up, and counts played through at full
   // speed get their tick.
   const speedRef = useRef(speed);
@@ -324,38 +339,26 @@ function useLesson(
   onWrapRef.current = () => {
     setPasses((p) => p + 1);
     // 1.25× is full speed and then some: it counts.
-    if (loop && speedRef.current >= 1 && !spanDone(done, loop)) {
+    if (loop && Number.isInteger(loop.startCount) && Number.isInteger(loop.endCount) && speedRef.current >= 1 && !spanDone(done, loop)) {
       const next = markDone(done, loop);
       setDone(next);
       saveDone(lessonId, next);
     }
   };
 
-  // A layout switch (rotating the phone) mounts a new <video>; carry the time over.
-  // Playing carries over too: a rotation mid-loop keeps dancing.
-  const resumeAt = useRef<number | null>(null);
-  const resumePlaying = useRef(false);
+  // A native player without a working audio worklet can hit "ended" before
+  // the final frame callback, especially on WebKit or a backgrounded tab.
   useEffect(() => {
     if (!video) return;
-    const seekIn = () => {
-      video.currentTime = resumeAt.current ?? loopRef.current?.[0] ?? 0;
-      if (resumePlaying.current) void video.play().catch(() => {});
+    const ended = () => {
+      if (!loopRef.current || clockRef.current?.engaged || !video.ended) return;
+      video.currentTime = loopRef.current[0];
+      onWrapRef.current?.();
+      attemptPlay();
     };
-    if (video.readyState >= 1) seekIn();
-    else video.addEventListener("loadedmetadata", seekIn, { once: true });
-    return () => {
-      resumeAt.current = timeRef.current;
-      // Not `video.paused`: a <video> leaving the document pauses itself first.
-      resumePlaying.current = playingRef.current;
-    };
-  }, [video, timeRef]);
-
-  // Count 1 moved while paused: stay on the same counts, now one count over.
-  useEffect(() => {
-    const lp = loopRef.current;
-    if (!video || !video.paused || !lp || video.readyState < 1) return;
-    if (video.currentTime < lp[0] - 0.05 || video.currentTime >= lp[1]) video.currentTime = lp[0];
-  }, [video, structure]);
+    video.addEventListener("ended", ended);
+    return () => video.removeEventListener("ended", ended);
+  }, [video, attemptPlay]);
 
   useEffect(() => {
     if (!video) return;
@@ -372,14 +375,16 @@ function useLesson(
     // Play starts inside the loop, not wherever the playhead drifted.
     if (lp && (video.currentTime < lp[0] - 0.05 || video.currentTime >= lp[1])) video.currentTime = lp[0];
     if (!lp && video.currentTime >= endS - 0.05) video.currentTime = 0;
-    unlockAudio(); // inside the tap: iOS only starts audio from a gesture, and the music is on it
-    void video.play().catch(() => {});
-  }, [video, endS]);
+    attemptPlay();
+  }, [video, endS, attemptPlay]);
   const pause = useCallback(() => video?.pause(), [video]);
   const togglePlay = useCallback(() => (video?.paused ? play() : pause()), [video, play, pause]);
   const seek = useCallback(
     (t: number) => {
-      if (video) video.currentTime = Math.min(Math.max(t, 0), endS);
+      if (!video || !Number.isFinite(t)) return;
+      const value = Math.min(Math.max(t, 0), endS);
+      video.currentTime = value;
+      timeRef.current = value;
     },
     [video, endS],
   );
@@ -391,19 +396,31 @@ function useLesson(
   const loopVia = useRef<LoopVia>("other");
   const setLoop = useCallback(
     (next: LoopSpan | null, opts: { play?: boolean; keep?: boolean; via?: LoopVia } = {}) => {
+      if (next && !loopTimes(next)) return;
+      if (!next) setBuildUpState(false);
       loopVia.current = opts.via ?? "other";
-      setLoopState(next);
+      setRange(loopTimes(next));
       setPasses(0);
       // Sync before seeking: the seek's own clock tick must not wrap back into the old loop.
       loopRef.current = loopTimes(next);
       const lp = loopRef.current;
       const inside = !!video && !!lp && video.currentTime >= lp[0] && video.currentTime < lp[1];
-      if (video && lp && !(opts.keep && inside)) video.currentTime = lp[0];
-      if (video && opts.play) void video.play().catch(() => {});
+      if (lp && !(opts.keep && inside)) seek(lp[0]);
+      if (opts.play) attemptPlay();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- loopTimes is pure over structure/endS
-    [video, structure, endS],
+    [video, structure, endS, seek, attemptPlay],
   );
+  const jump = useCallback((t: number) => {
+    const lp = loopRef.current;
+    if (lp && (t < lp[0] - 0.001 || t >= lp[1] - 0.001)) setLoop(null);
+    seek(t);
+  }, [setLoop, seek]);
+  const stepBeat = useCallback((n: number) => {
+    pause();
+    jump(strideTo(structure.grid, video?.currentTime ?? timeRef.current, n, endS));
+  }, [pause, jump, structure, video, timeRef, endS]);
+
   // `loop_created` once a loop has settled for a second, so a drag across the
   // counts is one loop, not one per count it crossed.
   useEffect(() => {
@@ -436,14 +453,14 @@ function useLesson(
       if (!loop && delta !== 0) {
         const c = Math.min(Math.max(1, eightStartCount(hereCount) + delta * 8), total);
         seek(timeOfCount(structure.grid, c));
-        if (opts.play && video) void video.play().catch(() => {});
+        if (opts.play) attemptPlay();
         return;
       }
-      setLoop(stepLoopBy(loop, hereCount, delta === 0 || !loop ? preset : loopLength(loop), delta, total), {
+      setLoop(loop && delta ? shiftedLoop(structure.grid, loop, delta, endS) : stepLoopBy(loop, hereCount, preset, 0, total), {
         ...opts, via: delta === 0 ? "preset" : "step",
       });
     },
-    [loop, hereCount, preset, total, setLoop, seek, structure, video],
+    [loop, hereCount, preset, total, setLoop, seek, structure, endS, attemptPlay],
   );
   /** A preset re-cuts the current loop from its first count, or loops that many from here. */
   const setLoopLen = useCallback(
@@ -470,8 +487,6 @@ function useLesson(
 
   // ---- the click: on our count grid, locked to the video clock (useMetronome)
   const [clickOn, setClickOnState] = useState(false);
-  const clickOnRef = useRef(false);
-  clickOnRef.current = clickOn;
   const [clickMode, setClickMode] = useState<ClickMode>("counts");
   const [clickVol, setClickVolState] = useState(0.3);
   const [musicVol, setMusicVolState] = useState(1);
@@ -493,9 +508,7 @@ function useLesson(
   const [syncOffsetMs, setSyncOffsetState] = useState(0);
   useEffect(() => setSyncOffsetState(loadSyncOffsetMs()), []);
   const setSyncOffset = useCallback((ms: number) => (setSyncOffsetState(ms), saveSyncOffsetMs(ms)), []);
-  // Not while "Who are you learning?" is up: fetching and decoding the song then
-  // competes with the dancers' stills and the 3D bodies for the phone.
-  useAudioClock(pickerOpen ? null : video, videoUrl, speed, musicVol, loopRef, onWrapRef, loopRef.current?.join("-") ?? "", syncOffsetMs, audioUrl);
+  useAudioClock(nativeAudio ? null : video, videoUrl, speed, musicVol, loopRef, onWrapRef, loopRef.current?.join("-") ?? "", syncOffsetMs, audioUrl);
   useMetronome(video, loopRef, structure.grid, clickOn, clickMode, clickVol);
 
   // ---- the "&" between the counts on screen: per device, and apart from the click's own "and"s
@@ -505,7 +518,7 @@ function useLesson(
 
   // ---- count 1: one tap, a nudge, or one of the tracker's other candidates
   // Each is also a `count_one_*` event: how often count 1 needs correcting.
-  const alternates = doc.proposed_counts?.count_one_alternates ?? [];
+  const alternates = proposal?.count_one_alternates ?? [];
   const tapOne = useCallback(() => {
     track("tap_on_one", undefined, lessonId);
     editStructure(tapOnOne(structure, timeRef.current, endS));
@@ -541,23 +554,17 @@ function useLesson(
   useOnChange(buildUp, (on) => track("build_up_toggled", { on }, lessonId));
   useOnChange(`${clickOn}|${clickMode}`, () => track("click_toggled", { on: clickOn, mode: clickMode }, lessonId));
 
-  // The video keeps its whole frame. Following the picked dancer with a moving crop
-  // (`follow && panels.includes("video")`) is off: on a two-dancer lesson it read as the
-  // video zooming and sliding about (owner, 2026-11-12). Follow still frames the 3D views.
-  // ponytail: the crop code stays behind this `false`; delete it, or make it one steady
-  // window per dancer, once the owner has decided.
-  const crop = useVideoCrop(video, doc, focusRef, timeRef, selected, false, mirrored);
-
   return {
-    doc, title, videoUrl, credit, glbUrls, lessonId, endS, aspect, wide,
+    doc, meta, proposal, status, local, title, videoUrl, credit, glbUrls, lessonId, endS, aspect, wide,
+    error, setError, cast, trackId, canMesh, detections, setPanels, recoverVideo, phone, jump, stepBeat, loopTimes: loopRef.current,
     video, setVideo, timeRef, meshTimeRef, smoothTimeRef, displayTime, playing, setPlaying, play, pause, togglePlay, seek,
     structure, editStructure, resetCounts, authored, countsFrom, oneUnsure, oneChecked, tapOne, nudgeOne, tryOne, alternates,
     eights, loop, setLoop, loopEight, here, hereCount, stepLoop, loopLen, setLoopLen, next, done, sameSpan,
     speed, speedPick, pickSpeed, cycleSpeed, nudgeSpeed, buildUp, setBuildUp, passes, setHoldSlow,
     clickOn, setClickOn, clickMode, setClickMode, clickVol, setClickVol, musicVol, setMusicVol, syncOffsetMs, setSyncOffset, showAnds, setShowAnds,
     multi, selected, chooseDancer, pickerOpen, setPickerOpen, showEveryone, setShowEveryone,
-    panels, maxPanels, bumped, toggleView, mirrored, setMirrored, follow, setFollow,
-    absent, setAbsent, focusRef, crop,
+    panels, maxPanels, bumped, toggleView, mirrored, setMirrored, trace, setTrace, follow, setFollow,
+    absent, setAbsent,
     onRemoveFromMyLessons, onReportOrRemove,
   };
 }

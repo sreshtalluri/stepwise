@@ -1,21 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Focus } from "../Stage3D";
-import {
-  projectBoxToFrame,
-  containFit,
-  cropTransform,
-  sourceAspect,
-  followStep,
-  damp,
-  sampleIndexAt,
-  FOLLOW,
-  type MotionResult,
-  type Rect,
-  type Vec3,
-} from "../../lib/motion";
-import { dancerBox, stillCrop } from "../../lib/dancers";
+import type { Rect } from "../../lib/motion";
+import { stillCrop } from "../../lib/dancers";
 import { countAtTime, type CountGrid } from "../../../../packages/navigation/src/core";
 import { clicksAhead, type ClickMode } from "../../lib/metronome";
 import { audioContext, clockEvents, clockRef, syncStats } from "./audioClock";
@@ -143,7 +130,7 @@ export function useVideoClock(
         onWrapRef.current?.();
       }
       timeRef.current = t;
-      if (Math.abs(t - lastPublished) > 0.1) {
+      if (video.paused || Math.abs(t - lastPublished) > 0.08) {
         lastPublished = t;
         setDisplayTime(t);
       }
@@ -153,6 +140,13 @@ export function useVideoClock(
     const step = (now: number, meta: { mediaTime: number; expectedDisplayTime?: number }) => {
       if (cancelled) return;
       lastFrameAt = performance.now();
+      // A seek can race a final callback from the old position. A paused
+      // beat button should display the requested time, not the previous frame.
+      if (video.paused || video.seeking) {
+        if (video.paused && !video.seeking) publish(video.currentTime);
+        rvfcHandle = video.requestVideoFrameCallback(step);
+        return;
+      }
       const t = timing;
       t.lateMs += 0.1 * (Math.max(0, now - (meta.expectedDisplayTime ?? now)) - t.lateMs);
       syncStats.frameLateMs = Math.round(t.lateMs);
@@ -391,93 +385,6 @@ export function useMedia(query: string): boolean {
 export const PHONE_QUERY = "(max-width: 767px), (max-height: 520px)";
 
 /**
- * Crop-follow for the video pane, so a dancer who travels stays framed.
- *
- * Framed from the SAME number the 3D frames when a 3D pane is mounted
- * (`focusRef.body`, projected through the clip's camera), else from the contract's
- * own joints through that camera (`dancerBox`) — never a second tracker. Damped in
- * frame space with the 3D rig's tuning, so the two panes lag identically.
- *
- * Runs on its own rAF loop, writes `style.transform` directly, and only touches React
- * state when a boolean flips.
- */
-export function useVideoCrop(
-  video: HTMLVideoElement | null,
-  doc: MotionResult,
-  focusRef: React.RefObject<Focus | null>,
-  timeRef: React.RefObject<number>,
-  personIndex: number,
-  follow: boolean,
-  mirrored: boolean,
-) {
-  const [status, setStatus] = useState({ cropped: false, clipped: false });
-
-  useEffect(() => {
-    if (!video) return;
-    const mirror = mirrored ? "scaleX(-1) " : "";
-    if (!follow) {
-      video.style.transform = mirrored ? "scaleX(-1)" : "";
-      setStatus({ cropped: false, clipped: false });
-      return;
-    }
-
-    let handle = 0;
-    let last = performance.now();
-    let centre: Vec3 | null = null;
-    let height = 0;
-    let reported = { cropped: false, clipped: false };
-
-    const tick = (now: number) => {
-      handle = requestAnimationFrame(tick);
-      const dt = Math.min((now - last) / 1000, 0.1);
-      last = now;
-      const focus = focusRef.current;
-      const raw: Rect | null = focus
-        ? projectBoxToFrame(
-            doc,
-            [focus.body.min.x, focus.body.min.y, focus.body.min.z],
-            [focus.body.max.x, focus.body.max.y, focus.body.max.z],
-          )
-        : dancerBox(doc, personIndex, sampleIndexAt(doc.sample_times_s, timeRef.current));
-      // Behind the camera plane, or no bounds yet: hold the last good crop rather
-      // than snap to centre. A jump is a worse lie than a stale frame.
-      if (!raw || raw.height <= 0) return;
-
-      const target: Vec3 = [raw.x + raw.width / 2, raw.y + raw.height / 2, 0];
-      if (!centre) {
-        centre = target;
-        height = raw.height;
-      } else {
-        centre = followStep(centre, target, FOLLOW.deadzoneFraction * raw.height, dt);
-        height = damp(height, raw.height, FOLLOW.tauDistance, dt);
-      }
-
-      // `object-fit: contain` letterboxes the frame inside the element, and
-      // cropTransform works in element fractions with that letterbox in it.
-      const fit = containFit(sourceAspect(doc), video.clientWidth, video.clientHeight);
-      const win = cropTransform({ x: centre[0] - raw.width / 2, y: centre[1] - height / 2, width: raw.width, height }, fit);
-      video.style.transform = `${mirror}translate(${(win.tx * 100).toFixed(3)}%, ${(win.ty * 100).toFixed(3)}%) scale(${win.zoom.toFixed(4)})`;
-
-      const next = {
-        cropped: win.zoom > 1.05,
-        clipped: raw.x < 0 || raw.y < 0 || raw.x + raw.width > 1 || raw.y + raw.height > 1,
-      };
-      if (next.cropped !== reported.cropped || next.clipped !== reported.clipped) {
-        reported = next;
-        setStatus(next);
-      }
-    };
-    handle = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(handle);
-      video.style.transform = mirrored ? "scaleX(-1)" : "";
-    };
-  }, [video, doc, focusRef, timeRef, personIndex, follow, mirrored]);
-
-  return status;
-}
-
-/**
  * Screen Wake Lock while `on`, re-taken when the tab comes back (the OS drops it on
  * hide). Silently does nothing where unsupported — the lesson still works.
  */
@@ -530,6 +437,7 @@ export function useFrameGrabs(
   const key = JSON.stringify(requests);
   useEffect(() => {
     if (!enabled || !requests.length) return;
+    setUrls(requests.map(() => undefined));
     let cancelled = false;
     const v = document.createElement("video");
     v.crossOrigin = "anonymous";
@@ -578,6 +486,8 @@ export function useFrameGrabs(
     })();
     return () => {
       cancelled = true;
+      v.removeAttribute("src");
+      v.load();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is `requests`
   }, [videoUrl, key, enabled]);

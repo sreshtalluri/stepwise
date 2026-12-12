@@ -20,6 +20,12 @@ export interface MotionFrame {
   reversal: number;
   highHands: boolean;
   wideFeet: boolean;
+  /** Normalized separations only where both relevant joints were visible. */
+  wristGap?: number;
+  handHeight?: number;
+  ankleGap?: number;
+  kneeGap?: number;
+  crossing?: boolean;
 }
 
 export type Detail = "phrase" | "move" | "detail";
@@ -29,6 +35,8 @@ export interface PracticeStep {
   end: number;
   title: string;
   focus: Focus;
+  /** A real frame at the accent or the change of direction. */
+  moment?: number;
 }
 export interface PracticePlan {
   steps: PracticeStep[];
@@ -99,7 +107,14 @@ export function measureMotion(det: Detections | null | undefined, id: number | n
     const upper = travel([5, 6, 0]);
     const highHands = !!(p?.[9] && p[10] && p[5] && p[6] && p[9][1] < p[5][1] - 0.15 && p[10][1] < p[6][1] - 0.15);
     const wideFeet = !!(p?.[15] && p[16] && Math.abs(p[15][0] - p[16][0]) > 1.25);
-    return { t, arms, legs, upper, reversal: power > 0.1 ? sum / power : 0, highHands, wideFeet };
+    const wrists = p?.[9] && p[10];
+    const wristGap = wrists ? distance(p[9]!, p[10]!) : undefined;
+    const handHeight = wrists ? -(p[9]![1] + p[10]![1])/2 : undefined;
+    const ankleGap = p?.[15] && p[16] ? Math.abs(p[15][0] - p[16][0]) : undefined;
+    const kneeGap = p?.[13] && p[14] ? Math.abs(p[13][1] - p[14][1]) : undefined;
+    const crossing = !!(wrists && p[5] && p[6] && (p[5][0]-p[6][0])*(p[9]![0]-p[10]![0]) < -.1);
+    return { t, arms, legs, upper, reversal: power > 0.1 ? sum / power : 0, highHands, wideFeet,
+      wristGap, handHeight, ankleGap, kneeGap, crossing };
   });
 }
 
@@ -109,20 +124,42 @@ function energy(f: MotionFrame) {
 
 /** Short notes describe a visible action, never a pose instruction for
  * fingers, a turn direction or a supposed change in weight. */
-function describe(frames: MotionFrame[]): Pick<PracticeStep, "title" | "focus"> {
+function describe(frames: MotionFrame[]): Pick<PracticeStep, "title" | "focus" | "moment"> {
   const reliable = frames.filter((f) => f.arms != null && f.legs != null);
   if (reliable.length < Math.max(2, frames.length * 0.45)) return { title: "Follow the counts", focus: "counts" };
   const arms = quantile(reliable.map((f) => f.arms!), 0.65);
   const legs = quantile(reliable.map((f) => f.legs!), 0.65);
   const body = quantile(reliable.map((f) => f.upper ?? 0), 0.65);
-  if (Math.max(arms, legs, body) < 0.32) return { title: "Watch the pause", focus: "body" };
-  if (reliable.filter((f) => f.highHands).length >= Math.max(2, 0.28 * reliable.length))
-    return { title: "Hands up high", focus: "hands" };
-  if (legs > 0.58 && legs > 0.7 * arms && legs > 1.2 * body) {
-    return { title: reliable.filter((f) => f.wideFeet).length > 0.4 * reliable.length ? "Wide stance" : "Footwork", focus: "feet" };
+  if (Math.max(arms, legs, body) < 0.32) return { title: "Watch the pause", focus: "body", moment: reliable[Math.floor(reliable.length/2)].t };
+  const accent = reliable.reduce((x,y) => y.reversal * energy(y) > x.reversal * energy(x) ? y : x);
+  const cue = (title: string, focus: Focus, at = accent) => ({ title, focus, moment: at.t });
+  const high = reliable.filter((f) => f.highHands);
+  if (high.length >= Math.max(2, 0.28 * reliable.length))
+    return cue("Hands up high", "hands", high[Math.floor(high.length/2)]);
+  const cross = reliable.filter((f) => f.crossing);
+  if (cross.length >= Math.max(2, .23 * reliable.length)) return cue("Arms cross", "hands", cross[Math.floor(cross.length/2)]);
+
+  // Require movement across several observed samples. Compare robust
+  // beginning and end values and point to an actual frame near the end.
+  type Axis = "ankleGap" | "wristGap" | "handHeight" | "kneeGap";
+  function movement(axis: Axis, threshold: number, rising: string, falling: string, focus: Focus) {
+    const valid = reliable.filter((f) => f[axis] != null);
+    if (valid.length < Math.max(5, frames.length * .72)) return null;
+    const n = Math.max(2, Math.round(valid.length * .23));
+    const median = (v: MotionFrame[]) => quantile(v.map((f) => f[axis]!), .5);
+    const change = median(valid.slice(-n)) - median(valid.slice(0,n));
+    return Math.abs(change) > threshold ?
+      cue(change > 0 ? rising : falling, focus, valid[valid.length - Math.ceil(n/2)]) : null;
   }
-  if (arms > 0.9 && arms > legs * 2.4 && arms > 2.6 * body) return { title: "Arm movement", focus: "hands" };
-  return { title: "Arms and feet", focus: "body" };
+  const feet = movement("ankleGap", .65, "Feet move apart", "Feet draw in", "feet")
+    ?? movement("kneeGap", .36, "One knee rises", "Knees level out", "feet");
+  const hands = movement("handHeight", .65, "Hands rise", "Hands lower", "hands")
+    ?? movement("wristGap", .92, "Arms open", "Hands draw in", "hands");
+  if (legs > 0.58 && legs > 0.7 * arms && legs > 1.2 * body) {
+    return feet ?? hands ?? cue(reliable.filter((f) => f.wideFeet).length > 0.4 * reliable.length ? "Wide stance" : "Footwork", "feet");
+  }
+  return hands ?? feet ?? (arms > 0.9 && arms > legs * 2.4 && arms > 2.6 * body ?
+    cue("Arm movement", "hands") : cue("Arms and feet", "body"));
 }
 
 function firstAt(frames: MotionFrame[], t: number) {
