@@ -112,3 +112,10 @@ def test_groups_are_available_before_mesh_export_and_exclude_spectators():
     assert [d["id"] for d in doc["dancers"]] == [1, 2, 3]
     assert doc["dancers"][1]["points"][-1] is None
     assert doc["fps"] == 15
+
+
+def test_early_practice_matches_the_final_local_pulse():
+    from milestones import counts_milestone
+    grid = dict(bpm=126, confidence=0.96, count_one_s=1.052, seconds_per_count=0.473,
+                beat_times_s=[0.02, 0.5, 0.98, 1.46], count_one_confidence=0.285, phrase_contrast=0.115)
+    assert counts_milestone(grid) == grid

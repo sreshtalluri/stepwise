@@ -65,7 +65,14 @@
             "bpm": { "type": "number", "exclusiveMinimum": 0 },
             "count_one_s": { "type": "number", "description": "Seconds from the start of the video to count 1. May be negative when the music starts before the video." },
             "seconds_per_count": { "type": "number", "exclusiveMinimum": 0 },
-            "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+            "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+            "count_one_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+            "phrase_contrast": { "type": "number", "minimum": 0, "maximum": 1 },
+            "beat_times_s": {
+              "type": "array", "minItems": 2, "maxItems": 4096,
+              "items": { "type": "number", "minimum": 0 },
+              "description": "The same local beat map used in the finished lesson, when real tempo variation was detected."
+            }
           }
         },
         "dancers": {

@@ -59,6 +59,8 @@ def counts_milestone(grid: dict | None) -> dict | None:
         "count_one_s": round(float(grid["count_one_s"]), 4),
         "seconds_per_count": round(float(grid["seconds_per_count"]), 5),
         "confidence": round(float(grid.get("confidence") or 0.0), 3),
+        **{k: grid[k] for k in ("count_one_confidence", "phrase_contrast") if grid.get(k) is not None},
+        **({"beat_times_s": grid["beat_times_s"]} if grid.get("beat_times_s") else {}),
     }
 
 

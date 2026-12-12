@@ -109,7 +109,7 @@ export function save(lessonId: string, stored: StoredStructure): void {
  * still a guess, which is why the return value says where it came from instead
  * of quietly handing back a grid.
  */
-export function openingStructure(doc: MotionResult, endS: number): { structure: LessonStructure; from: "hand" | "music" } {
+export function openingStructure(doc: Pick<MotionResult, "proposed_counts">, endS: number): { structure: LessonStructure; from: "hand" | "music" } {
   const proposed = doc.proposed_counts;
   if (!proposed) return { structure: startingStructure(endS), from: "hand" };
   // Parts are NOT proposed. The machine has no opinion about where a dance

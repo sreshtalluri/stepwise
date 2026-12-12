@@ -108,6 +108,8 @@ export function parseHandoff(
 
 /** GET /jobs/{id}/detections — see services/motion-api/milestones.py. */
 export interface Detections {
+  /** Present on grouped lessons, before 3D has necessarily finished. */
+  routines?: { lead: number; members: number[] }[];
   fps: number;
   width: number;
   height: number;
