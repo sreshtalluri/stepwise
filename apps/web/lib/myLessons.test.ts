@@ -56,3 +56,33 @@ test("storage wrappers are no-ops without a window and never throw on a broken s
     delete g.window;
   }
 });
+
+test("forgetting a lesson clears all of its notebooks without touching a similar id or global settings", async () => {
+  const { forgetLesson, wasForgotten } = await import("./myLessons");
+  const keys = [
+    "stepwise.practice.v1.job_a.1", "stepwise.practice.v1.job_a.beat", "stepwise.lesson-structure.v1.job_a",
+    "stepwise.lesson-full-speed.v2.job_a", "stepwise.lesson-dancer.v1.job_a",
+  ];
+  const preserved = ["stepwise.practice.v1.job_aa.1","stepwise.click-volume.v1"];
+  const values = new Map([...keys, ...preserved].map(k => [k,"test"]));
+  const g = globalThis as { window?: unknown };
+  const store = {
+    getItem: (k:string) => values.get(k),
+    setItem: (k:string,v:string) => values.set(k,v),
+    removeItem: (k:string) => values.delete(k),
+    get length() { return values.size; },
+    key: (i:number) => Array.from(values.keys())[i],
+  };
+  g.window = { localStorage: store };
+  try {
+    recordOpened(a);
+    recordOpened(b);
+    forgetLesson("job_a");
+    assert.deepEqual(listMyLessons().map(v => v.id),["job_b"]);
+    assert.ok(keys.every(k => !values.has(k)));
+    assert.ok(preserved.every(k => values.has(k)));
+    assert.equal(wasForgotten("job_a"), true);
+    recordOpened(a);
+    assert.equal(wasForgotten("job_a"), false);
+  } finally { delete g.window; }
+});

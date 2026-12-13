@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Box, Check, Clapperboard, FlipHorizontal2, Hand, Layers, Rotate3D, Footprints, PersonStanding, Users } from "lucide-react";
+import { Box, Check, Clapperboard, FlipVertical2, Hand, Layers, Rotate3D, Footprints, PersonStanding, Users } from "lucide-react";
 import SkeletonOverlay from "../SkeletonOverlay";
 import type { Lesson, PanelId } from "../LessonViewer";
 import { dancerBox, firstWellObserved, markerPoint, sideWord } from "../../lib/dancers";
@@ -26,7 +26,7 @@ export function ViewTools({ l, close, dancers, pinpoint, togglePin }: {
   return <div className="st-fields">
     {l.multi && <button className="st-soft" onClick={dancers}><Users size={18}/> Choose a dancer</button>}
     <div className="st-row">
-      <button className="st-soft" aria-pressed={l.mirrored} onClick={() => l.setMirrored(!l.mirrored)}><FlipHorizontal2 size={18}/> Mirror</button>
+      <button className="st-soft" aria-pressed={l.mirrored} onClick={() => l.setMirrored(!l.mirrored)}><FlipVertical2 size={18}/> Mirror</button>
       {l.multi && <button className="st-soft" aria-pressed={pinpoint} onClick={togglePin}>Mark dancer</button>}
     </div>
     {l.detections?.dancers.length ? <button className="st-soft" aria-pressed={l.trace} onClick={() => {

@@ -508,7 +508,7 @@ function useLesson(
   const [syncOffsetMs, setSyncOffsetState] = useState(0);
   useEffect(() => setSyncOffsetState(loadSyncOffsetMs()), []);
   const setSyncOffset = useCallback((ms: number) => (setSyncOffsetState(ms), saveSyncOffsetMs(ms)), []);
-  useAudioClock(nativeAudio ? null : video, videoUrl, speed, musicVol, loopRef, onWrapRef, loopRef.current?.join("-") ?? "", syncOffsetMs, audioUrl);
+  useAudioClock(nativeAudio ? null : video, videoUrl, speed, musicVol, loopRef, onWrapRef, loopRef.current?.join("-") ?? "", syncOffsetMs, audioUrl, local && !!audioUrl, setError);
   useMetronome(video, loopRef, structure.grid, clickOn, clickMode, clickVol);
 
   // ---- the "&" between the counts on screen: per device, and apart from the click's own "and"s
@@ -555,7 +555,7 @@ function useLesson(
   useOnChange(`${clickOn}|${clickMode}`, () => track("click_toggled", { on: clickOn, mode: clickMode }, lessonId));
 
   return {
-    doc, meta, proposal, status, local, title, videoUrl, credit, glbUrls, lessonId, endS, aspect, wide,
+    doc, meta, proposal, status, local, replacement: local && !!audioUrl, title, videoUrl, credit, glbUrls, lessonId, endS, aspect, wide,
     error, setError, cast, trackId, canMesh, detections, setPanels, recoverVideo, phone, jump, stepBeat, loopTimes: loopRef.current,
     video, setVideo, timeRef, meshTimeRef, smoothTimeRef, displayTime, playing, setPlaying, play, pause, togglePlay, seek,
     structure, editStructure, resetCounts, authored, countsFrom, oneUnsure, oneChecked, tapOne, nudgeOne, tryOne, alternates,

@@ -37,6 +37,7 @@ export interface PracticeStep {
   focus: Focus;
   /** A real frame at the accent or the change of direction. */
   moment?: number;
+  cue?: string;
 }
 export interface PracticePlan {
   steps: PracticeStep[];

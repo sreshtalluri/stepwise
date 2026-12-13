@@ -2,7 +2,7 @@
 
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, useGLTF } from "@react-three/drei";
-import { Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import { clone as cloneSkeleton } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { REGIONS, HAND_JOINTS, FOOT_JOINTS, lookupJoint } from "../lib/regions";
@@ -98,7 +98,6 @@ interface DancerProps {
   personIndex: number;
   selectedIndex: number;
   timeRef: RefObject<number>;
-  mirrored: boolean;
   onAbsent?: (notes: string[]) => void;
   focusRef?: RefObject<Focus | null>;
   glbUrl: string;
@@ -113,7 +112,7 @@ interface DancerProps {
 
 const contactCurves = new WeakMap<MotionResult, Map<string, number[]>>();
 
-function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, focusRef, glbUrl, look, overlay = false }: DancerProps) {
+function Dancer({ doc, personIndex, selectedIndex, timeRef, onAbsent, focusRef, glbUrl, look, overlay = false }: DancerProps) {
   const gltf = useGLTF(glbUrl);
   const ramp = useMemo(toonRamp, []);
 
@@ -166,7 +165,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
   // Nothing sets action.paused either: a paused action has an effective timeScale of
   // zero, which also makes setTime() a no-op. The mixer is never ticked by delta —
   // every frame calls mixer.setTime(mediaTime), so the video is the only clock.
-  useEffect(() => {
+  useLayoutEffect(() => {
     mixer.clipAction(clip).play();
     return () => void mixer.stopAllAction();
   }, [mixer, clip]);
@@ -202,19 +201,12 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
   const lastIndex = useRef(-1);
   const from = useMemo(() => drawFrom(doc, personIndex), [doc, personIndex]);
 
-  // Mirroring flips the winding order, so the correct facing side flips with it.
-  useEffect(() => {
-    const side = mirrored ? THREE.BackSide : THREE.FrontSide;
-    for (const mat of Object.values(materials)) {
-      mat.side = side;
-      mat.shadowSide = side;
-      mat.needsUpdate = true;
-    }
+  useLayoutEffect(() => {
     // Meshes are only re-materialised when the sample index changes, which never
     // happens while the video is paused — so switching dancers on a still frame would
     // leave the old accent on screen. Invalidate the cached index instead.
     lastIndex.current = -1;
-  }, [materials, mirrored]);
+  }, [materials]);
 
   const lastNotes = useRef<string>("");
   const box = useRef(new THREE.Box3());
@@ -263,7 +255,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
 
   /**
    * Lowest drawn sole along the floor normal, relative to the root bone, in the
-   * placement group's frame (so the mirror, applied on the child, is included).
+   * placement group's frame.
    * Needs the scene's world matrices current for the pose just set.
    */
   const soleBelowRoot = (): number => {
@@ -291,7 +283,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
   useEffect(() => {
     lift.current = null;
     if (!floor || !rootBone || !placeRef.current) return;
-    const key = personIndex + ":" + mirrored;
+    const key = String(personIndex);
     const cache = contactCurves.get(doc) ?? new Map<string, number[]>();
     contactCurves.set(doc, cache);
     const gaps: number[] = [];
@@ -315,7 +307,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
     };
     run();
     return () => cancelAnimationFrame(frame);
-  }, [doc, personIndex, mirrored, floor, rootBone, mixer, clip]);
+  }, [doc, personIndex, floor, rootBone, mixer, clip]);
 
   useFrame((_, delta) => {
     // Not drawn and never the selected one (so no focus box to write): skip the work.
@@ -340,8 +332,7 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
     if (place && placed && rootBone) {
       const world = rootPositionAt(doc, personIndex, t);
       // Where the clip alone puts the root, expressed in this group's own frame, so
-      // it is independent of the offset we are about to write (and already includes
-      // the mirror flip, which is applied on the child). getWorldPosition refreshes
+      // it is independent of the offset we are about to write. getWorldPosition refreshes
       // the bone's world matrix from the pose mixer.setTime just wrote.
       place.worldToLocal(rootBone.getWorldPosition(scratch.current));
       place.position.set(world[0] - scratch.current.x, world[1] - scratch.current.y, world[2] - scratch.current.z);
@@ -412,19 +403,14 @@ function Dancer({ doc, personIndex, selectedIndex, timeRef, mirrored, onAbsent, 
         root: rootBone ? rootBone.getWorldPosition(new THREE.Vector3()) : box.current.getCenter(new THREE.Vector3()),
       };
     }
-  });
+  // Run before OrbitControls (-1) and ViewRig (0), even when the model
+  // resolves from Suspense after they mounted. A paused canvas may receive
+  // a single frame. Its camera needs the freshly posed bones on that frame.
+  }, -2);
 
-  // The mirror stays on the inner object, not on the placement group: it is meant to
-  // flip the BODY so a learner can copy a limb, and it flips about the group's own
-  // origin, i.e. about the dancer. Hoisting it onto the placement group would reflect
-  // the travel about world x = 0 instead — which is the camera's optical axis, not a
-  // wall — and would also double-flip the video pane's crop, which is projected from
-  // these same bounds and then CSS-mirrored (`useVideoCrop`). Whether a mirrored
-  // lesson should mirror the PATH as well as the body is a real question and an open
-  // one; it is not answered here, and today's behaviour is preserved exactly.
   return (
     <group ref={placeRef} visible={look !== "hidden"}>
-      <primitive object={scene} scale-x={mirrored ? -1 : 1} />
+      <primitive object={scene} />
     </group>
   );
 }
@@ -601,7 +587,7 @@ function Lights({ doc, grounded }: { doc: MotionResult; grounded: boolean }) {
  */
 function SourceCamera({ doc }: { doc: MotionResult }) {
   const { camera, size } = useThree();
-  useEffect(() => {
+  useLayoutEffect(() => {
     new THREE.Matrix4().fromArray(doc.camera.camera_to_world).decompose(camera.position, camera.quaternion, new THREE.Vector3());
     camera.updateMatrixWorld();
   }, [camera, doc]);
@@ -640,7 +626,6 @@ function ViewRig({
   view,
   follow,
   selectedIndex,
-  mirrored,
   timeRef,
   focusRef,
   controlsRef,
@@ -649,12 +634,12 @@ function ViewRig({
   view: ViewId;
   follow: boolean;
   selectedIndex: number;
-  mirrored: boolean;
   timeRef: RefObject<number>;
   focusRef: RefObject<Focus | null>;
   controlsRef: RefObject<any>;
 }) {
   const { camera, size } = useThree();
+  const invalidate = useThree((s) => s.invalidate);
   const applied = useRef<ViewId | null>(null);
   /** Distance we last wrote, so a change means the learner dollied. */
   const lastDist = useRef(0);
@@ -673,14 +658,14 @@ function ViewRig({
 
   // A pane that changes shape — compare on, a promoted stage, a rotated phone — is
   // re-planned (below) and re-aimed, or it crops.
-  useEffect(() => {
+  useLayoutEffect(() => {
     applied.current = null;
   }, [size.width, size.height]);
 
   // A dancer switch is resolved on the next frame, once the newly selected dancer has
   // written its own bounds into focusRef.
-  useEffect(() => {
-    switching.current = true;
+  useLayoutEffect(() => {
+    switching.current = applied.current !== null;
   }, [selectedIndex]);
 
   // Every estimated view orbits the FLOOR's up, not the phone's (see `stageBasis`);
@@ -691,11 +676,11 @@ function ViewRig({
   /** Rows of [aim x, y, z (world), distance], one per sample. */
   const plan = useMemo(() => {
     const tanV = Math.tan(THREE.MathUtils.degToRad((camera as THREE.PerspectiveCamera).fov) / 2);
-    const body = bodyTrack(doc, selectedIndex, basis, mirrored);
+    const body = bodyTrack(doc, selectedIndex, basis);
     const lens = { ...presetScreenAxes(preset.azimuth, preset.elevation), tanV, tanH: (tanV * size.width) / Math.max(size.height, 1), margin: preset.distance };
     const { aim, dist } = steadyViewPath(doc.sample_times_s, body, lens);
     return aim.map((a, k) => [0, 1, 2].map((i) => basis.right[i] * a[0] + basis.up[i] * a[1] + basis.back[i] * a[2]).concat(dist[k]));
-  }, [doc, selectedIndex, basis, mirrored, preset, camera, size.width, size.height]);
+  }, [doc, selectedIndex, basis, preset, camera, size.width, size.height]);
 
   useFrame((_, dt) => {
     const focus = focusRef.current;
@@ -762,6 +747,7 @@ function ViewRig({
     camera.position.copy(at).add(offset.current);
     controls.update();
     lastDist.current = camera.position.distanceTo(controls.target);
+    if (glide.current.lengthSq() > .000001) invalidate();
   });
   return null;
 }
@@ -789,7 +775,18 @@ function ClockFrames({ timeRef }: { timeRef: RefObject<number> }) {
   return null;
 }
 
+function FirstPose({ ready }: { ready?: () => void }) {
+  const seen = useRef(false);
+  useFrame(() => {
+    if (seen.current) return;
+    seen.current = true;
+    ready?.();
+  });
+  return null;
+}
+
 export interface Stage3DProps {
+  onReady?: () => void;
   doc: MotionResult;
   selectedIndex: number;
   view: ViewId;
@@ -839,6 +836,7 @@ export default function Stage3D({
   focusRef: externalFocusRef,
   onAbsent,
   onResetView,
+  onReady,
   onOrbit,
   glbUrls,
   overlay = false,
@@ -851,6 +849,9 @@ export default function Stage3D({
 
   return (
     <Canvas
+      /* Reflect the whole image. A mirrored performer now travels the
+         same way as the mirrored video, including in a side or back view. */
+      style={mirrored ? { transform: "scaleX(-1)" } : undefined}
       frameloop="demand"
       shadows="percentage"
       /* `flat` = NoToneMapping. R3F defaults to ACES filmic, which rolls the toon
@@ -886,7 +887,6 @@ export default function Stage3D({
           personIndex={i}
           selectedIndex={selectedIndex}
           timeRef={timeRef}
-          mirrored={mirrored}
           glbUrl={glbUrls[i]}
           look={dancerLook(i, selectedIndex, showEveryone)}
           onAbsent={i === selectedIndex ? onAbsent : undefined}
@@ -894,6 +894,7 @@ export default function Stage3D({
           overlay={overlay}
         />
       ))}
+      <FirstPose key={glbUrls[selectedIndex]} ready={onReady}/>
       </Suspense>
       {/* No `selectedIndex` in the key any more: a remount is a hard cut, and with
           follow on a nearby dancer should be glided to instead. ViewRig decides. */}
@@ -903,7 +904,6 @@ export default function Stage3D({
         view={view}
         follow={follow}
         selectedIndex={selectedIndex}
-        mirrored={mirrored}
         timeRef={timeRef}
         focusRef={focusRef}
         controlsRef={controlsRef}

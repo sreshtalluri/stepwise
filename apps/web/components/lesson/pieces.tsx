@@ -24,6 +24,8 @@ class StageBoundary extends Component<{ children: React.ReactNode; fallback: Rea
 // WebGL device, a dropped context, or a missing dancer file.
 const Stage = memo(function Stage({ recover, ...props }: Stage3DProps & { recover: () => void }) {
   const [lost, setLost] = useState(false);
+  const [visible, setVisible] = useState<string | null>(null);
+  const source = props.glbUrls[props.selectedIndex];
   const wrapper = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const host = wrapper.current;
@@ -37,9 +39,10 @@ const Stage = memo(function Stage({ recover, ...props }: Stage3DProps & { recove
   </div>;
   return <div className="ls-model" ref={wrapper}>
     {lost ? fallback : <StageBoundary fallback={fallback}>
-      <Suspense fallback={<div className="ls-wait" role="status">Loading 3D…</div>}>
-        <Model {...props} />
+      <Suspense fallback={null}>
+        <Model {...props} onReady={() => setVisible(source)} />
       </Suspense>
+      {visible !== source && <div className="ls-wait" role="status">Loading 3D…</div>}
     </StageBoundary>}
   </div>;
 });
@@ -110,6 +113,7 @@ export function MainStage({
         // canvas grab in the same second failed: job_345's black My lessons card.
         crossOrigin="anonymous"
         src={l.videoUrl}
+        muted={l.replacement || undefined}
         playsInline
         preload="auto"
         onPlay={() => l.setPlaying(true)}

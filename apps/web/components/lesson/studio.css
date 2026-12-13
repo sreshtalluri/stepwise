@@ -494,3 +494,14 @@
 }
 
 .st-gesture { pointer-events: none; position: absolute; inset: 0; width: 100%; height: 100%; }
+.st-cut-preview { display: block; background: var(--stage); border-radius: 12px; width: 100%; object-fit: contain; height: clamp(110px, 23dvh, 202px); }
+.st-cut-preview[data-mirror="true"] { transform: scaleX(-1); }
+.studio .st-plan-shortcut { display: none; }
+.st-step-footer .st-cue { color: var(--ink); font-size: 14px; }
+@media (orientation: landscape) and (max-height: 520px) {
+  .studio .st-plan-shortcut { display: inline-flex; }
+  .st-dialog[data-dialog="edit"] { max-width: min(780px, calc(100vw - 38px)); }
+  .st-dialog[data-dialog="edit"] .st-fields { display: grid; grid-template-columns: 34% minmax(0,1fr); gap: 9px 18px; }
+  .st-dialog[data-dialog="edit"] .st-fields > :not(.st-cut-preview) { grid-column: 2; }
+  .st-dialog[data-dialog="edit"] .st-cut-preview { grid-row: 1 / span 6; grid-column: 1; position: sticky; top: 72px; height: calc(100dvh - 110px); }
+}

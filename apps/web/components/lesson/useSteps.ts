@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { bookKey, editCut, editedSteps, readBook, stepKey, writeBook, type Notebook } from "../../lib/notebook";
+import { wasForgotten } from "../../lib/myLessons";
+import { SAMPLE_ID } from "../../lib/lessons";
+import { sampleSteps } from "../../lib/sample";
 import { projectedTrack } from "../../lib/performers";
 import { measureMotion, stepAt, suggestSteps, type Detail } from "../../lib/practicePlan";
 import { fromSeconds } from "../../lib/transport";
@@ -38,8 +41,11 @@ export function useSteps(l: Lesson) {
       doc ? projectedTrack(doc, selected) : null;
     return measureMotion(track, trackId);
   }, [doc, detections, trackId, selected]);
-  const plan = useMemo(() => suggestSteps(grid, endS, frames, book.detail, book.intro),
-    [grid, endS, frames, book.detail, book.intro]);
+  const sample = lessonId === SAMPLE_ID;
+  const plan = useMemo(() => sample ? {
+    steps: sampleSteps(book.detail, endS), motion: true, trimmed: false,
+  } : suggestSteps(grid, endS, frames, book.detail, book.intro),
+    [grid, endS, frames, book.detail, book.intro, sample]);
   const steps = useMemo(() => editedSteps(book, plan.steps, frames), [book, plan, frames]);
   const learned = useMemo(() => new Set(book.learned), [book.learned]);
   const progress = useMemo(() => steps.reduce((a, s) => a + Number(learned.has(stepKey(s))), 0), [steps, learned]);
@@ -60,6 +66,7 @@ export function useSteps(l: Lesson) {
   useEffect(() => {
     const save = () => {
       const item = recent.current;
+      if (wasForgotten(lessonId)) return;
       if (item.active < 0 && timeRef.current > 0.4 && timeRef.current < endS - 0.4) {
         writeBook(item.key, { ...item.book, resume: timeRef.current });
       }
@@ -72,7 +79,7 @@ export function useSteps(l: Lesson) {
       video?.removeEventListener("pause", save);
       save();
     };
-  }, [video, timeRef, endS]);
+  }, [video, timeRef, endS, lessonId]);
 
   function practice(i = index, play = true, join = false) {
     const step = steps[i];
@@ -117,6 +124,6 @@ export function useSteps(l: Lesson) {
   }
 
   return { book, steps, index, current, progress, learned, resume, active, joined: joined >= 0,
-    motion: plan.motion, trimmed: plan.trimmed, saveError, practice, edit, mark, changeDetail, rename,
+    sample, motion: plan.motion, trimmed: plan.trimmed, saveError, practice, edit, mark, changeDetail, rename,
     includeAll: (intro: boolean) => update({ intro }), reset: () => changeDetail(book.detail) };
 }

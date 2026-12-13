@@ -385,3 +385,12 @@ test("a too-large file is not told to check its connection", () => {
   // The limit it names is the one the page checks (Cloudflare's 100 MB body cap, under the service's 200 MB).
   assert.match(copy.upload.errors.tooLarge, new RegExp(`\\b${MAX_FILE_BYTES / 1e6} MB`));
 });
+
+test("staging tells testers about manual deletion and does not promise the production cleanup schedule", () => {
+  const sections = copy.privacySections(true);
+  const text = sections.flatMap(section => section.items).join(" ");
+  assert.match(text,/no automatic deletion schedule/);
+  assert.doesNotMatch(text,/six months|our database runs on Neon|PostHog/);
+  assert.equal(sections.at(-1)?.heading,"Removing a lesson");
+  assert.deepEqual(copy.privacySections(false),copy.privacy.sections);
+});

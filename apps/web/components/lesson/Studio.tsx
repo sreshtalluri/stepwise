@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AudioLines, Box, Check, ChevronLeft, ChevronRight, Ellipsis, FlipHorizontal2, FolderOpen, Gauge,
+  AudioLines, Box, Check, ChevronLeft, ChevronRight, Ellipsis, FlipVertical2, FolderOpen, Gauge,
   Keyboard, Layers, ListMusic, Maximize, Minimize, Pause, Play, Repeat2, RotateCcw, Share2, StepBack,
   StepForward, Timer, Users, Volume2, X,
 } from "lucide-react";
@@ -74,6 +74,7 @@ export default function Studio({ l }: { l: Lesson }) {
   const [editAt, setEditAt] = useState(0);
   const [big, setBig] = useState(false);
   const [pinpoint, setPinpoint] = useState(true);
+  const [forget, setForget] = useState(false);
   const [copied, setCopied] = useState("");
   const sheet = drawer ?? (l.pickerOpen ? "dancers" : null);
   const { number } = lead;
@@ -81,6 +82,7 @@ export default function Studio({ l }: { l: Lesson }) {
   useWakeLock(l.playing || number !== null);
 
   function close() {
+    setForget(false);
     l.setPickerOpen(false);
     setDrawer(null);
   }
@@ -173,13 +175,16 @@ export default function Studio({ l }: { l: Lesson }) {
           <button onClick={() => l.setPanels(["back"])} aria-pressed={isSingle && l.panels[0] === "back"}><Box size={16}/>Back</button>
         </div>}
         <button className="st-control" aria-pressed={l.mirrored} aria-label="Mirror" title="Mirror" onClick={() => l.setMirrored(!l.mirrored)}>
-          <FlipHorizontal2 size={19}/><span>Mirror</span>
+          <FlipVertical2 size={19}/><span>Mirror</span>
         </button>
         {(l.canMesh || l.multi || !!l.detections?.dancers.length) && <button className="st-control" aria-label="Views" title="Views" onClick={() => open("views")}>
           <Layers size={18}/><span>Views</span>
         </button>}
       </nav>
       <div className="st-tools">
+        <button className="st-control st-plan-shortcut" aria-label="Open practice steps" onClick={() => open("steps")}>
+          <ListMusic size={19}/><span>Steps</span>
+        </button>
         {l.multi && <button className="st-control" aria-label="Choose a dancer" title="Choose a dancer" onClick={() => open("dancers")}>
           <Users size={19}/><span>Dancer {l.cast.ids.indexOf(l.trackId ?? -1)+1}</span>
         </button>}
@@ -203,7 +208,7 @@ export default function Studio({ l }: { l: Lesson }) {
           <small>{l.loopTimes ? clock(l.loopTimes[0], true)+" – "+clock(l.loopTimes[1], true) : current.title}</small></span>
       </button>
       {active ? <button className="st-action" onClick={() => p.mark(p.index,true)}><Check size={16}/>{p.index + 1 === p.steps.length ? "Finish" : "Got it"}</button>
-        : <button className="st-soft" onClick={() => p.practice()}><Repeat2 size={16}/>Step</button>}
+        : <button className="st-soft" onClick={() => p.practice()} aria-label="Practice this step"><Repeat2 size={16}/>Step</button>}
       <button className="st-icon" aria-label="Next step" disabled={p.index + 1 === p.steps.length} onClick={() => move(1)}><ChevronRight size={19}/></button>
     </div>}
     <section className="st-console" aria-label="Playback">
@@ -274,7 +279,11 @@ export default function Studio({ l }: { l: Lesson }) {
         </div>
         {copied && <p role="status">{copied}</p>}
         {(l.onReportOrRemove || l.onRemoveFromMyLessons) && <div className="st-options-list">
-          {l.onRemoveFromMyLessons && <button onClick={() => { close(); l.onRemoveFromMyLessons?.(); }}>Forget on this device</button>}
+          {l.onRemoveFromMyLessons && (forget ? <div className="st-ask">
+            <p>Erase this browser’s progress, edits and saved link? The cloud lesson will stay available.</p>
+            <button onClick={() => { l.pause(); close(); l.onRemoveFromMyLessons?.(); }}>Forget lesson</button>
+            <button onClick={() => setForget(false)}>Keep it</button>
+          </div> : <button onClick={() => setForget(true)}>Forget on this device</button>)}
           {l.onReportOrRemove && <button onClick={() => { l.pause(); close(); l.onReportOrRemove?.(); }}>Report or remove video</button>}
         </div>}
         <div className="st-split"><Link href="/privacy">Privacy</Link><a href={"mailto:"+privacy.contact}>Contact</a></div>

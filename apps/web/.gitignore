@@ -9,3 +9,7 @@ next-env.d.ts
 public/fixtures/
 # Switzer, fetched by scripts/fetch-fonts.mjs: its licence forbids committing it.
 app/fonts/*.woff2
+
+# The sample film and poster are original. Rebuild motion with npm run assets.
+!public/sample/side-to-side.mp4
+public/sample/side-to-side.json

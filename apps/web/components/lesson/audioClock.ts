@@ -1,5 +1,7 @@
 "use client";
 
+import { alignSong } from "../../lib/localLesson";
+
 import { useEffect, useRef } from "react";
 import {
   aroundLoop, loopFor, mediaAt, nextSeekLatency, SEEK_LATENCY_START_S, steadyOffset, untilWrap, wrapsAt,
@@ -136,6 +138,24 @@ export function audioContext(): AudioContext | null {
  * for a lesson that has none (a second download of the whole video, 3-9 MB, and
  * WebKit decodes HE-AAC audio 118 ms early: see audioShiftS).
  */
+export function forgetAudio(url: string) {
+  for (const key of decoded.keys()) if (key.split(" ").includes(url)) decoded.delete(key);
+}
+
+/** A single local decode feeds both the tempo worker and audio transport.
+ * A replacement track must never fall through to the source audio. */
+export async function localChannels(source: string, song: string | null, duration: number, offset: number) {
+  const ctx = audioContext();
+  if (!ctx) throw new Error("Web Audio unavailable");
+  const channels = await decode(ctx, [song ?? source]);
+  if (song) {
+    const aligned = channels.map((channel) => alignSong(channel, ctx.sampleRate, duration, offset));
+    decoded.set(song, Promise.resolve(aligned));
+    return { samples: aligned[0], sampleRate: ctx.sampleRate };
+  }
+  return { samples: channels[0], sampleRate: ctx.sampleRate };
+}
+
 const decoded = new Map<string, Promise<Float32Array[]>>();
 function decode(ctx: AudioContext, urls: readonly string[]): Promise<Float32Array[]> {
   const url = urls.join(" ");
@@ -250,6 +270,8 @@ export function useAudioClock(
   loopKey: string,
   offsetMs: number,
   audioUrl: string | null = null,
+  replacement = false,
+  onUnavailable?: (text: string) => void,
 ) {
   const speedRef = useRef(speed);
   const offsetRef = useRef(offsetMs);
@@ -262,6 +284,8 @@ export function useAudioClock(
     if (!video || !ctx || !url) return;
     let cancelled = false;
     let stretch: any = null;
+    let stopWaiting: (() => void) | undefined;
+    if (replacement) video.muted = true;
     let map: TimeMap = { output: 0, input: 0, rate: 1, loop: null };
     let wrapsSeen = 0;
     /** The picture has been sent to the loop's start for the wrap that is coming. */
@@ -348,7 +372,7 @@ export function useAudioClock(
       if (ctx.state !== "running") {
         // Not unlocked by a tap yet: the video's own sound carries this play.
         clock.engaged = false;
-        video.muted = false;
+        video.muted = replacement;
         void ctx.resume().then(() => { if (!video.paused && !cancelled) start(); }).catch(() => {});
         changed();
         return;
@@ -468,7 +492,7 @@ export function useAudioClock(
     void (async () => {
       try {
         const [channels, { default: SignalsmithStretch }] = await Promise.all([
-          decode(ctx, audioUrl ? [audioUrl, url] : [url]),
+          decode(ctx, audioUrl ? (replacement ? [audioUrl] : [audioUrl, url]) : [url]),
           // Served as-is from public/, never bundled: it builds its AudioWorklet from
           // its own source text (`${Module}`), which a bundler's rewrite breaks (the
           // worklet then never answers). MIT, see NOTICE.
@@ -486,6 +510,7 @@ export function useAudioClock(
               ok();
             };
             ctx.addEventListener("statechange", on);
+            stopWaiting = () => { ctx.removeEventListener("statechange", on); ok(); };
           });
           if (cancelled) return;
         }
@@ -506,7 +531,9 @@ export function useAudioClock(
         stage("ready");
         if (!video.paused) start();
       } catch (e) {
-        // Any failure: the video keeps its own sound.
+        if (cancelled) return;
+        if (replacement) onUnavailable?.("The selected song couldn’t play here. Try another file or use cloud processing.");
+        // For normal lessons the video always retains its native audio fallback.
         stage(`failed: ${String((e as Error)?.message ?? e).slice(0, 80)}`);
         console.warn("[audioClock] music stays on the video:", e);
       }
@@ -514,6 +541,7 @@ export function useAudioClock(
 
     return () => {
       cancelled = true;
+      stopWaiting?.();
       stage("off");
       GESTURES.forEach((e) => document.removeEventListener(e, unlock, true));
       cancelAnimationFrame(raf);
@@ -537,7 +565,7 @@ export function useAudioClock(
       changed();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- speed, loop, nudge and volume are applied below without a reload
-  }, [video, url, audioUrl]);
+  }, [video, url, audioUrl, replacement, onUnavailable]);
 
   useEffect(() => {
     speedRef.current = speed;

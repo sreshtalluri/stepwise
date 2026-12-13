@@ -6,6 +6,7 @@ import { LoadFailed, SiteNav } from "./StateScreen";
 import { processing as copy } from "../lib/copy";
 import { failedBody } from "../lib/flow";
 import { timeRemaining, useJobStatus, type JobStatus } from "../lib/jobStatus";
+import { inviteForTab, preview } from "../lib/preview";
 import { forgetLesson } from "../lib/myLessons";
 import LessonLoader from "./LessonLoader";
 
@@ -20,6 +21,9 @@ export default function ProcessingScreen({ jobId }: { jobId: string }) {
   const status = feed.kind === "ok" ? feed.status : null;
   const done = status?.state === "succeeded";
   const [retry, setRetry] = useState<Retry>({ kind: "idle" });
+
+  const [invite, setInvite] = useState("");
+  useEffect(() => { if (preview) setInvite(inviteForTab()); }, []);
 
   // Milestones only ride on live documents, so keep the latest of each.
   const [milestones, setMilestones] = useState<Milestones>({});
@@ -36,14 +40,17 @@ export default function ProcessingScreen({ jobId }: { jobId: string }) {
   async function sendRetry() {
     setRetry({ kind: "sending" });
     try {
-      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, {
+        method: "POST", headers: preview ? { "X-Invite-Code": invite.trim() } : {},
+      });
       const body = (await res.json().catch(() => null)) as { detail?: { error?: { code?: string; message?: string } } } | null;
       const error = typeof body?.detail === "object" ? body.detail.error : undefined;
       if (res.ok || (res.status === 409 && !error)) {
+        if (preview) inviteForTab(invite.trim());
         setRetry({ kind: "idle" });
         setEpoch((e) => e + 1);
       } else if (error?.message) {
-        setRetry({ kind: "error", message: error.message, final: error.code === "retries_exhausted" });
+        setRetry({ kind: "error", message: error.message, final: error.code === "retries_exhausted" || error.code === "preview_ended" });
       } else {
         setRetry({ kind: "error", message: copy.retryFailed, final: false });
       }
@@ -74,7 +81,10 @@ export default function ProcessingScreen({ jobId }: { jobId: string }) {
       <p>You can keep practicing while we work. We’ll add the counts and dancer views here as they’re ready.</p>
       <p>Save this page’s link to come back. Anyone with the link can see the video.</p>
     </>}
-    {retryable && <button className="st-action" disabled={retry.kind === "sending"} onClick={sendRetry}>
+    {retryable && preview && <label>Invite code
+      <input type="password" autoComplete="off" value={invite} onChange={e => setInvite(e.target.value)}/>
+    </label>}
+    {retryable && <button className="st-action" disabled={retry.kind === "sending" || (preview && !invite.trim())} onClick={sendRetry}>
       {retry.kind === "sending" ? copy.retrying : copy.retry}
     </button>}
     {failure && <Link href="/upload" className="st-link">Try another video</Link>}

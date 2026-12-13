@@ -5,6 +5,7 @@ import { stepKey } from "../../lib/notebook";
 import { stepRange, type Detail } from "../../lib/practicePlan";
 import { clock } from "../../lib/transport";
 import type { Lesson } from "../LessonViewer";
+import { PreviewFrame } from "./PreviewFrame";
 import type { Practice } from "./useSteps";
 
 type Props = { l: Lesson; p: Practice; edit: (i: number) => void; close?: () => void };
@@ -55,7 +56,7 @@ export function Steps({ l, p, edit, close }: Props) {
         <button onClick={() => setConfirm(null)}>Keep edits</button>
       </div>}
       <div className="st-split st-hint">
-        <span>{book.cuts ? "Your edited steps" : motion ? "Suggested from movement" : l.countsFrom === "none" ? "Set the beat for better steps" : "Suggested from counts"}</span>
+        <span>{book.cuts ? "Your edited steps" : p.sample ? "Choreography notes" : motion ? "Suggested from movement" : l.countsFrom === "none" ? "Set the beat for better steps" : "Suggested from counts"}</span>
         {book.cuts ? <button onClick={() => setConfirm(book.detail)}>Reset</button> :
           (p.trimmed || book.intro) && <button onClick={() => p.includeAll(!book.intro)}>{book.intro ? "Trim pauses" : "Include all"}</button>}
       </div>
@@ -78,6 +79,7 @@ export function Steps({ l, p, edit, close }: Props) {
     <div className="st-step-footer">
       {browsing && <button className="st-return" onClick={() => setBrowsing(false)}>Show current step</button>}
       {p.saveError && <p role="alert">Can’t save on this browser. Changes last for this visit.</p>}
+      {current.cue && isLoop && <p className="st-cue">{current.cue}</p>}
       {isLoop ? <>
         <div className="st-split st-upnext">
           <b>{p.joined ? "Steps " + index + " + " : "Step "}{index + 1}</b>
@@ -127,6 +129,7 @@ export function StepEditor({ l, p, i, close }: { l: Lesson; p: Practice; i: numb
       <div className="st-row"><input id="st-name" maxLength={60} value={title} onChange={(e) => setTitle(e.target.value)}/>
         <button className="st-action">Save</button></div>
     </form>
+    <PreviewFrame video={l.video} mirror={l.mirrored}/>
     <div className="st-row">
       <button className="st-soft" onClick={() => { l.setLoop(null); l.seek(s.start); l.play(); }}><Play size={16}/>From start</button>
       <button className="st-soft" onClick={l.togglePlay}>{l.playing ? <Pause size={16}/> : <Play size={16}/>}{l.playing ? "Pause" : "Play"}</button>

@@ -23,75 +23,21 @@ export const marketing = {
   },
 
   hero: {
-    // A2 "Count off". "Step by step" is the name, not a rule about length:
-    // a loop is as long as the learner sets it (Counts and parts), never
-    // "8 counts at a time". No processing time: nothing here has a job to
-    // measure (see test/copy.test.ts).
     headlineLead: "Learn a dance,",
     headlineAccent: "step by step.",
-    lede:
-      "Loop the part that trips you up, as short or as long as you like. Slow it down, then build back up to full speed.",
-    // Each one enforced in code: MAX_SECONDS in lib/submit.ts and the service,
-    // dancer_select.MAX_MESHES = 6 (all active performers available on video),
-    // no accounts (OPEN-DECISIONS D5).
-    facts: ["Up to 3 minutes", "Solo or group", "Free, no account"],
+    lede: "Turn a video into a lesson. Slow it down, mirror the moves and loop the tricky bits until they click.",
+    facts: ["Up to 3 minutes", "Solo or group", "No account"],
   },
-
-  // The count-off toy beside the headline. A drawn figure at a fixed tempo,
-  // not a clip and not anyone's counts, and it says so.
-  toy: {
-    caption: "A drawn figure, not a real dancer. Try the controls.",
-    build: "Build up",
-    speed: (rate: number) => `${rate}×`,
-    mirrorOn: "Mirror on",
-    mirrorOff: "Mirror off",
-  },
-
-  // The on-video demo. No cleared clip exists yet (evaluation/clips.yaml's
-  // demo-public slot is empty; the testing clips are rights: untested), so the
-  // stage is an empty placeholder that says so. components/front/Demo.tsx
-  // holds the one constant a cleared clip drops into.
+  group: "When everyone moves together, follow one routine. When the group splits, choose whose moves to learn.",
+  loop: "Start with one step at half speed. Join it to the next, set a loop of any length and build up to full speed.",
   demo: {
-    heading: "Your video, with the body on top.",
-    // DESIGN.md §7h case 1: tracked through a turn is the honest claim, and
-    // the other angles are labelled estimated in the lesson.
-    body:
-      "The real clip plays underneath, so the timing and style stay the dancer's own, with the 3D body drawn on top. When the dancer turns away the body is still tracked, so you can turn to another angle, estimated from that body, and see what their arms were doing.",
-    onVideo: "On video",
-    placeholder: "Demo clip coming soon",
-    play: "Play the demo",
-    open: "Open this lesson",
+    heading: "Follow from behind",
+    body: "As a dancer turns away, the tracked movement lets you explore an estimated 3D view. Use the video to check the details.",
   },
-
-  // What happens after you add a clip. Steps, not times: the only honest
-  // time is the processing screen's, extrapolated from the live job.
-  wait: {
-    heading: "Your clip plays while we build the 3D.",
-    body: "Slow it down or mirror it while you wait. You can close the tab and come back: the link keeps working.",
-    steps: [
-      { label: "Clip", body: "Your video plays straight away." },
-      { label: "Dancers", body: "Each dancer is found and marked, frame by frame." },
-      { label: "3D body", body: "A body is built for each dancer." },
-      { label: "Lesson", body: "Loop any part, at any length. Your speed carries over." },
-    ],
-    // In the lesson today: the On video view, the 3D view's orbit (estimated
-    // off the camera axis), loop handles under Counts and parts, the 0.25x to
-    // 1.25x speed (presets and 0.05x steps), Build up, Mirror, and the dancer picker.
-    featuresLabel: "While you learn",
-    features: [
-      ["3D body on your video", ""],
-      ["Turn to any angle", "estimated"],
-      ["Loop one part, a run of parts, or all of it", ""],
-      ["0.25× to 1.25×", ""],
-      ["Build up", "faster each loop"],
-      ["Mirror", ""],
-      ["Switch dancers", ""],
-    ] as [string, string][],
-  },
-
-  foot: {
-    worksHeading: "Works best with",
-  },
+  tips: "Choose a continuous shot that shows the dancers from head to toe. A clear beat helps with timing. Full lessons can show 3D for up to six routines. If an import fails, try a video file.",
+  preview: "In this test preview, full cloud lessons require an invite. Practice with a file on this device for tempo, loops and speed controls. You can also set counts by hand in the YouTube player.",
+  invite: "Link imports require an invite. Choose a video file to make a lesson, or practice on your device. You can also set counts by hand in the YouTube player.",
+  storage: "On-device practice keeps the video in this tab. Cloud processing sends your video and any added audio to Stepwise. Anyone with the lesson link can open it or request its removal. This browser saves your progress.",
 };
 
 export const upload = {
@@ -101,7 +47,7 @@ export const upload = {
   or: "or",
 
   // The pasted-link door, shared by the landing hero and /upload
-  // (components/front/LinkDoor.tsx) so the two cannot drift.
+  // (components/front/ImportDesk.tsx) so the two cannot drift.
   //
   // Read docs/research/link-ingestion.md before touching the rights line
   // below. It is not the upload rights line with a word changed: a pasted
@@ -594,12 +540,12 @@ export const lesson = {
  */
 export const myLessons = {
   title: "My lessons",
-  subtitle: "Saved on this device. Lessons you open here are listed here, and nowhere else.",
+  subtitle: "Cloud lessons you open on this device appear here. Your practice progress stays in this browser.",
   emptyTitle: "No lessons on this device yet.",
   emptyBody: "Add a clip to make one, or open a lesson link.",
   emptyLink: "Add a clip",
   remove: "Remove from my lessons",
-  removeNote: "This only takes it off this list. The lesson itself stays up.",
+  removeNote: "Forget this saved link and clear its progress and edits from this browser? The cloud lesson stays available.",
   dancers: (n: number) => (n === 1 ? "1 dancer" : `${n} dancers`),
   duration: (s: number) => `${Math.round(s)} s`,
   opened: "Last opened",
@@ -703,17 +649,24 @@ const noticeTo = agentListed ? `our designated agent, ${dmcaAgent.email}` : CONT
 export const privacy = {
   title: "Privacy",
   intro:
-    "What stepwise keeps, where it lives, and how it goes away. There are no accounts: we never ask for your name or email address.",
+    "Stepwise works without an account. Here is what we keep, where it lives and how to remove it.",
   sections: [
     {
-      heading: "When you add a clip, we store",
+      heading: "Practicing without an upload",
+      items: [
+        "Practice on this device uses your browser to play a file and estimate its tempo. The video and any added music stay in this tab. A short file identifier lets you reuse timing and notes when you choose the same file again.",
+        "Practice with YouTube loads a player from YouTube. Your browser connects directly to YouTube when you open it. Stepwise saves your manual count settings in this browser.",
+      ],
+    },
+    {
+      heading: "When you create a cloud lesson",
       items: [
         // uploads Volume /{clip_id}.mp4 and R2 video key — api._store_and_dispatch, storage.py
-        "The video you uploaded, or the video we fetched from the link you pasted.",
+        "We store the video you upload or the video fetched from your link. Any separate soundtrack you send becomes part of the lesson.",
         // {clip_id}_track{n}[.{hash}].glb, motion-result[.{hash}].json.gz, beats.json — retention.clip_artifact_paths
         // Sized, not shaped: bone lengths ride in skel_state; the rest mesh is lod3's for everyone and no
         // shape vector is kept — modal_app._export_clip_gltf, process_clip.UNREAD_PER_FRAME_KEYS
-        "What we build from it: a 3D body for each dancer, sized to their estimated limb lengths (the body's surface is a standard shape, not theirs), and the lesson data the viewer plays — timings, poses, hand and foot close-up areas, and counts proposed from the music.",
+        "We store estimated dancer tracks, poses, close-up areas, timing and counts. We generate 3D views for up to six routines using a standard surface adjusted to estimated limb lengths.",
         // performance.json, job-status/job-meta, jobs table — modal_app.py, jobstore.py
         "Processing records: how the job went and how long each step took.",
         // fingerprints/index.json: sha256 + frame hashes, source_key — fingerprint.py, api._store_and_dispatch;
@@ -726,17 +679,17 @@ export const privacy = {
       ],
     },
     {
-      heading: "One lesson per video",
+      heading: "Duplicate uploads",
       items: [
         // api.upload_clip / ingest_clip_link dedupe hits return the existing clip_id
-        "If a video is recognised as one that is already a lesson, whoever adds it gets that same lesson and link. So there is one copy, and removing it removes it for everyone who has the link.",
+        "If your video and soundtrack match an existing cloud lesson, you may get the same lesson link. Anyone with this link can view it or request its removal for everyone.",
       ],
     },
     {
       heading: "Kept only in your browser",
       items: [
         // lib/myLessons.ts, lib/structure.ts, lib/reveal.ts — localStorage, never sent
-        "My lessons (with a small picture from each video's first frame), the counts and parts you set, and whether a lesson has already done its opening turn. These are stored by your browser on this device and are never sent to us (the usage notes below carry a loop's length and start and how far count 1 moved, not your saved counts and parts). Clearing this site's data in your browser deletes them.",
+        "Your browser keeps the links and thumbnails in My lessons, timing edits, practice steps, progress and sound settings. Clearing this site’s browser data deletes them. An invite code used for processing is saved in this tab for retries.",
         // LessonLoader 410 -> forgetLesson
         "If a lesson is removed, its entry leaves My lessons the next time its link is opened on this device.",
       ],
@@ -837,3 +790,22 @@ export const privacy = {
  * header; it is here now that the package is actually mounted in this app.
  */
 export { copy as navigation } from "../../../packages/navigation/src/copy";
+
+
+// The trial has separate storage, no product analytics and no nightly sweeper.
+export function privacySections(studio: boolean) {
+  if (!studio) return privacy.sections;
+  const skip = new Set(["No accounts, and how limits work", "Usage counts", "Error reports"]);
+  return [
+    { heading: "About the test site", items: [
+      "This preview runs on Cloudflare and Modal with a separate storage bucket, job history and processing limit. It does not send product analytics or Sentry reports. Technical logs can include request details.",
+      "The invitation and cloud processing window apply to this preview. A link from the live site needs to be managed on that site.",
+    ] },
+    ...privacy.sections.filter(s => !skip.has(s.heading)).map(s => s.heading === "How long we keep it" ?
+      { heading:s.heading, items:[
+        "This preview has no automatic deletion schedule for completed lessons. Expiring access does not erase the files. Remove your test lessons when finished. If removal is unavailable, email " + CONTACT + " with the link.",
+        s.items[1],
+        "We retain a removal record including the reason and anything you typed in the request.",
+      ] } : s),
+  ];
+}
