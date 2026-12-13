@@ -104,15 +104,21 @@ def _contained(inner, outer) -> float:
     return w * h / area
 
 
-def _continues(ab, bb) -> bool:
-    """Could box bb be the same body as box ab, seen a moment apart?"""
+def _continuity(ab, bb) -> float:
+    """Prefer the closest handover in both position and scale.
+
+    Two people can disappear and reappear at the same cut. A binary
+    within-range check lets the first track take the other's continuation.
+    """
     ratio = _height(ab) / _height(bb)
-    return bool(np.linalg.norm(_center(ab) - _center(bb)) <= STITCH_MAX_CENTER_DIST * _height(ab)
-                and 1 / STITCH_MAX_SCALE_RATIO <= ratio <= STITCH_MAX_SCALE_RATIO)
+    displacement = np.linalg.norm(_center(ab) - _center(bb)) / _height(ab)
+    if displacement > STITCH_MAX_CENTER_DIST or not 1 / STITCH_MAX_SCALE_RATIO <= ratio <= STITCH_MAX_SCALE_RATIO:
+        return 0.0
+    return float(1 / (1 + displacement + abs(np.log(ratio))))
 
 
-def _match_frac(a: dict, b: dict, max_gap: int) -> float:
-    """Share of b's frames on which b is the same body as track a.
+def _match(a: dict, b: dict, max_gap: int) -> tuple[float, float]:
+    """Fraction of supported frames, followed by strength for tie-breaking.
 
     Frames where both exist: a duplicate box (same keypoints). Stretches where
     only b exists: a hand-over -- a's last frame before the stretch (or first
@@ -120,26 +126,36 @@ def _match_frac(a: dict, b: dict, max_gap: int) -> float:
     """
     a_frames = sorted(a)
     hits = 0
+    strength = 0.
     stretch: list[int] = []
 
     def close(stretch):
+        nonlocal strength
         if not stretch:
             return 0
         i = bisect.bisect_left(a_frames, stretch[0])
         before = a_frames[i - 1] if i > 0 else None
         after = a_frames[i] if i < len(a_frames) else None
-        ok = ((before is not None and stretch[0] - before <= max_gap
-               and _continues(a[before][0], b[stretch[0]][0]))
-              or (after is not None and after - stretch[-1] <= max_gap
-                  and _continues(a[after][0], b[stretch[-1]][0])))
-        return len(stretch) if ok else 0
+        scores = [_continuity(a[f][0], b[g][0])
+                  for f, g in ((before, stretch[0]), (after, stretch[-1]))
+                  if f is not None and abs(f - g) <= max_gap]
+        score = max(scores, default=0.)
+        strength += score * len(stretch)
+        return len(stretch) if score > 0 else 0
 
-    for f in sorted(b):
+    required = STITCH_MIN_MATCH_FRAC * len(b)
+    for n, f in enumerate(sorted(b)):
+        # Pairs of different dancers visible throughout a long video
+        # usually fail on the first fifth of their shared frames.
+        if hits + len(stretch) + len(b) - n < required:
+            return 0., 0.
         if f in a:
             hits += close(stretch)
             stretch = []
             ab, ak = a[f]
-            hits += _kpt_dist(ak, b[f][1]) <= DUP_MAX_KPT_DIST * _height(ab)
+            if _kpt_dist(ak, b[f][1]) <= DUP_MAX_KPT_DIST * _height(ab):
+                hits += 1
+                strength += 1
         elif stretch and (f - stretch[-1] > max_gap
                           or bisect.bisect_left(a_frames, f) != bisect.bisect_right(a_frames, stretch[-1])):
             hits += close(stretch)
@@ -147,7 +163,7 @@ def _match_frac(a: dict, b: dict, max_gap: int) -> float:
         else:
             stretch.append(f)
     hits += close(stretch)
-    return hits / max(1, len(b))
+    return hits / max(1, len(b)), strength / max(1, len(b))
 
 
 def _longest_run(frames, max_gap: int) -> int:
@@ -181,24 +197,42 @@ def clean_tracks(raw_detections: list, fps: float, min_frames: int = 5) -> tuple
     # 1. Stitch, longest first, so fragments fold into the track that
     # carries the most evidence and that track's id survives.
     max_gap = max(1, round(STITCH_MAX_GAP_S * fps))
-    survivors: list[int] = []
-    for tid in sorted(tracks, key=lambda t: (-len(tracks[t]), t)):
-        best, best_frac = None, 0.0
-        for sid in survivors:
-            frac = _match_frac(tracks[sid], tracks[tid], max_gap)
-            if frac > best_frac:
-                best, best_frac = sid, frac
-        if best is None or best_frac < STITCH_MIN_MATCH_FRAC:
-            survivors.append(tid)
-            continue
-        moved = [f for f in tracks[tid] if f not in tracks[best]]
-        for f in moved:
-            tracks[best][f] = tracks[tid][f]
-            ids = np.asarray(raw_detections[f]["track_ids"])
-            raw_detections[f]["track_ids"] = np.where(ids == tid, best, ids).astype(ids.dtype)
-        decisions.append({"track": tid, "action": "stitched", "into": best,
-                          "frames_moved": len(moved), "frames_duplicate": len(tracks[tid]) - len(moved),
-                          "match_frac": round(best_frac, 3)})
+    # A short middle fragment can connect two longer tracks after both
+    # have been considered. Recheck changed pairs until no joins remain.
+    # Only adding previously absent frames can invalidate a cached miss.
+    survivors = list(tracks)
+    misses = {}
+    spans = {t: (min(frames), max(frames)) for t, frames in tracks.items()}
+    while True:
+        candidates = sorted(survivors, key=lambda t: (-len(tracks[t]), t))
+        survivors = []
+        for tid in candidates:
+            best, best_frac, strongest = None, 0., 0.
+            for sid in survivors:
+                if spans[tid][0] > spans[sid][1] + max_gap or spans[sid][0] > spans[tid][1] + max_gap:
+                    continue
+                lengths = (len(tracks[sid]), len(tracks[tid]))
+                if misses.get((sid, tid)) == lengths:
+                    continue
+                frac, strength = _match(tracks[sid], tracks[tid], max_gap)
+                if frac < STITCH_MIN_MATCH_FRAC:
+                    misses[sid, tid] = lengths
+                elif strength > strongest:
+                    best, best_frac, strongest = sid, frac, strength
+            if best is None:
+                survivors.append(tid)
+                continue
+            moved = [f for f in tracks[tid] if f not in tracks[best]]
+            for f in moved:
+                tracks[best][f] = tracks[tid][f]
+                ids = np.asarray(raw_detections[f]["track_ids"])
+                raw_detections[f]["track_ids"] = np.where(ids == tid, best, ids).astype(ids.dtype)
+            spans[best] = (min(spans[best][0], spans[tid][0]), max(spans[best][1], spans[tid][1]))
+            decisions.append({"track": tid, "action": "stitched", "into": best,
+                              "frames_moved": len(moved), "frames_duplicate": len(tracks[tid]) - len(moved),
+                              "match_frac": round(best_frac, 3)})
+        if len(survivors) == len(candidates):
+            break
 
     heights = {t: float(np.median([_height(b) for b, _ in tracks[t].values()])) for t in survivors}
     longest = max(survivors, key=lambda t: len(tracks[t]), default=None)

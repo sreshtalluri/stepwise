@@ -146,6 +146,20 @@ def test_associate_tracks_drops_unmatched_track():
     assert len(out_ids) == 0
 
 
+def test_overlapping_tracks_cannot_share_the_same_detected_joints():
+    raw = np.array([[0, 0, 100, 100], [50, 0, 150, 100]], dtype=np.float32)
+    tracks = np.array([[24, 0, 124, 100], [2, 0, 102, 100]], dtype=np.float32)
+    poses = np.zeros((2, 17, 2), dtype=np.float32)
+    poses[0, 9, 0], poses[1, 9, 0] = 30, 90
+    ids = np.array([3, 9])
+    scores = np.ones((2, 17), dtype=np.float32)
+    _, joints, matched = associate_tracks(tracks, raw, poses, scores, 17, track_ids=ids)
+    assert dict(zip(matched, joints[:, 9, 0])) == {3: 90, 9: 30}
+    # Only one pose remains visible. The other track must be absent.
+    _, joints, matched = associate_tracks(tracks, raw[:1], poses[:1], scores[:1], 17, track_ids=ids)
+    assert list(matched) == [9] and joints.shape == (1, 17, 3)
+
+
 def test_first_frame_is_tracked():
     """ByteTrack reports nothing on its first update; the clip's frame 0 must
     still come back with its people (a stand-in tracker that behaves the same)."""

@@ -92,6 +92,10 @@ def select_dancers(raw_detections: list, track_ids, fps: float, frame_w: float,
     for tid in order:
         x = feats[tid]
         size = x["height"] / tallest
+        # Presence helps choose a lead, but three seconds of clear,
+        # sustained dancing can be an entire part in a long recording.
+        foreground_part = (x["frames"] >= 3 * fps and size >= 0.65 and
+                           x["kpt"] >= 0.8 and x["motion"] >= 0.11)
         why = None
         if x["kpt"] < KPT_FLOOR or not np.isfinite(x["score"]):
             why = "low_confidence"
@@ -103,7 +107,7 @@ def select_dancers(raw_detections: list, track_ids, fps: float, frame_w: float,
               or (x["presence"] < 0.25 and x["kpt"] < 0.8)
               or (size < 0.55 and x["motion"] < 0.115)):
             why = "background"
-        elif main and x["score"] < 0.19 * feats[main[0]]["score"]:
+        elif main and x["score"] < 0.19 * feats[main[0]]["score"] and not foreground_part:
             why = "background"
         elif max_main is not None and len(main) >= max_main:
             why = "over_cap"

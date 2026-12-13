@@ -66,6 +66,19 @@ def test_alternating_solos_without_overlap_keep_two_choices():
     assert len(groups({1: perform(90, frames=range(145)), 2: perform(310, frames=range(165, N))})) == 2
 
 
+def test_late_entrance_counts_once_and_can_offer_a_different_part():
+    # The second part is visible for only the last 3.5 s of a 20 s video.
+    late = range(N - 53, N)
+    together = groups({1: perform(200), 2: perform(410, frames=late)})
+    assert together == [{"lead": 1, "members": [1, 2]}]
+    assert len(groups({1: perform(200), 2: perform(410, frames=late, style=1)})) == 2
+
+
+def test_short_common_transition_is_not_a_shared_routine():
+    found = groups({1: perform(90, frames=range(175)), 2: perform(310, frames=range(125, N))})
+    assert len(found) == 2
+
+
 def test_agreement_survives_short_occlusion_and_changing_places():
     found = groups({1: perform(120, path=lambda i: 320 + 170 * np.cos(i / 44)),
                     2: perform(485, path=lambda i: 320 - 170 * np.cos(i / 44),

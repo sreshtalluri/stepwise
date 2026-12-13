@@ -57,8 +57,11 @@ def _matches(a, b, fps):
     lag = max(1, round(fps * 0.33))
     valid = np.isfinite(a[..., 0] + b[..., 0])
     visible = valid.sum(axis=1) >= 4
-    # Need about two seconds together (or most of a shorter clip).
-    if visible.sum() < max(6, min(2 * fps, len(a) * 0.7), 0.2 * len(a)):
+    # A dancer joining the last chorus can be in sync for their entire
+    # appearance even if the chorus is a tiny fraction of a long video.
+    # Require sustained support across the shorter visible performance.
+    support = min(int((np.isfinite(v[..., 0]).sum(axis=1) >= 4).sum()) for v in (a, b))
+    if visible.sum() < max(6, min(2 * fps, len(a) * 0.7), 0.5 * support):
         return False
     # Reject distinctly different poses before the more costly velocity test.
     dist = np.linalg.norm(a[:, :8] - b[:, :8], axis=-1)[valid[:, :8]]
