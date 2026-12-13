@@ -496,7 +496,7 @@ export function useAudioClock(
           // Served as-is from public/, never bundled: it builds its AudioWorklet from
           // its own source text (`${Module}`), which a bundler's rewrite breaks (the
           // worklet then never answers). MIT, see NOTICE.
-          import(/* webpackIgnore: true */ /* turbopackIgnore: true */ STRETCH_SRC),
+          import(/* webpackIgnore: true */ /* turbopackIgnore: true */ window.location.origin + STRETCH_SRC),
         ]);
         if (cancelled) return;
         // The stretcher's worklet only answers once the context runs, which needs a

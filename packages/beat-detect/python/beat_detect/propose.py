@@ -91,6 +91,21 @@ class ProposedGrid:
     beat_times_s: list[float] = field(default_factory=list)
     model: ModelInfo | None = None
 
+    @property
+    def playback_count_one_s(self) -> float:
+        """Match apps/web/lib/structure.ts, including equidistant pulses.
+
+        Keep the nominal fit in exported documents for old readers and
+        the count-total invariant. Actual practice follows a local clock.
+        """
+        anchor = self.count_one_s
+        times = self.beat_times_s
+        if (len(times) < 2 or len(times) > 4096 or not np.isfinite(times).all()
+                or (np.diff(times) < 0.04).any()):
+            return anchor
+        nearest = min(times, key=lambda b: (abs(b - anchor), -b))
+        return nearest if abs(nearest - anchor) < self.seconds_per_count / 2 else anchor
+
     def to_grid(self) -> dict:
         """`{countOneS, secondsPerCount, countTotal}` — exact `CountGrid`
         shape from `packages/navigation/src/core.ts`. Raises if `count_total`
@@ -98,7 +113,7 @@ class ProposedGrid:
         if self.count_total is None:
             raise ValueError("count_total is unknown; pass clip_duration_s to propose_grid()")
         return {
-            "countOneS": self.count_one_s,
+            "countOneS": self.playback_count_one_s,
             "secondsPerCount": self.seconds_per_count,
             "countTotal": self.count_total,
             **({"beatTimesS": self.beat_times_s} if self.beat_times_s else {}),
@@ -238,7 +253,7 @@ def _onset_acf(y: np.ndarray, sr: int, lags_s: list[float]) -> np.ndarray:
 
 def _count_total(count_one_s: float, seconds_per_count: float, clip_duration_s: float) -> int:
     """Mirrors `normalizeStructure`'s countTotal formula in core.ts exactly."""
-    return max(1, int((clip_duration_s - count_one_s) // seconds_per_count) + 1)
+    return max(1, int(np.floor((clip_duration_s - count_one_s) / seconds_per_count)) + 1)
 
 
 def propose_grid(source: str | Path, *, clip_duration_s: float | None = None,

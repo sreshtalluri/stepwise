@@ -77,3 +77,25 @@ def test_comparison_separates_bar_and_eight_and_excludes_wrong_tempos():
     assert score(label, 2.1, 120) == dict(tempo=True, bar=True, eight=False, offset_ms=0)
     assert score(label, 4.1, 120)["eight"]
     assert not score(label, 0.1, 60)["bar"]
+
+
+def test_audit_separates_nominal_and_audible_phase():
+    from beat_detect.propose import ProposedGrid
+    from beat_detect.evaluate import compare, summarize
+    result = ProposedGrid(1.1, .5, 32, .91, 120, beat_times_s=[.02, .52, 1.02, 1.53])
+    label = {"clip": "phrase", "spc": .5, "count_one_s": 1.1, "raw": 1.035, "method": "tap"}
+    row = compare(label, result)
+    assert row["playback_s"] == result.to_grid()["countOneS"] == 1.02
+    assert row["nominal"]["eight"]
+    assert not row["playback"]["eight"]
+    assert row["raw"]["eight"] and row["raw"]["offset_ms"] == -15
+    assert summarize([row, {"raw": None}], "raw")["n"] == 1
+    assert summarize([row], "playback")["median_abs_ms"] == 80
+    for times in ([], [1.02], [1.02, 1.025], [1.5, 2], [.6, float("nan")]):
+        result.beat_times_s = times
+        assert result.playback_count_one_s == 1.1
+
+
+def test_count_total_uses_same_floor_as_typescript_on_a_binary_rounding_edge():
+    from beat_detect.propose import _count_total
+    assert _count_total(0, .1, 1.0) == 11
