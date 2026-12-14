@@ -21,7 +21,11 @@ The player and metronome interpolate the same beat map for sustained drift. Stea
 | `count_one_alternates`, `alternates` | Other bar phases and tempo candidates |
 | `model` | Detector name, version and license |
 
-The default [Beat This!](https://github.com/CPJKU/beat_this) backend runs final0 and small0 on the same spectrogram. Both checkpoints ship in the CPU image. The primary supplies beat times. When the models disagree on the bar, a supported alternate needs stronger mean **and** median bass attacks across four or more bars to win. Disagreement stays visible. A trained phrase head can vote on the first of two bars. Otherwise a change in musical energy can suggest a phrase. A short or ambiguous passage keeps the earlier bar. Neither score is a calibrated probability. A dancer can intentionally count differently from the recording.
+The default [Beat This!](https://github.com/CPJKU/beat_this) backend runs final0 and small0 on the same spectrogram. Both checkpoints ship in the CPU image.
+
+1. **Pulse.** The primary supplies beat times. The second tracker can recover a steady pulse when the first repeatedly misses subdivisions or reports a very slow tempo with evidence of intervening bars. A sustained tempo drift enables a local time map. Nearby supporting beats can refine the map.
+2. **Downbeat.** In 4/4 a bar starts every four beats. When models disagree, an alternative needs stronger mean and median bass attacks across at least four bars to override the aggregate vote. Disagreement stays visible.
+3. **Eight.** A bar start can be 1 or 5. Inspired by [Beyond the Beats](https://zenodo.org/records/17502539), a second pass compresses time on the mel spectrogram so the half-time pulse falls near 120 BPM. The two models can then vote on which bar starts the pair. This vote requires agreement across pairs and cannot change the tempo. A trained phrase model can take precedence. The fallback looks for changes in musical energy. Ambiguous passages keep the earlier bar with a check prompt. Neither confidence score is a calibrated probability. Choreographers can choose a different 1.
 
 ## Bring a model
 
@@ -46,9 +50,22 @@ class MyDetector:
         return Evidence(beats, bars, phrase_starts=eights)
 ```
 
-Input is mono float audio at 22,050 Hz. Event arrays are ordered one-dimensional NumPy arrays of seconds from clip start, including any silence. Bars can be empty. `phrase_starts` is optional. To supply soft evidence, also pass `downbeat_scores` shaped (models, frames) with probabilities in [0, 1] and a frame rate `fps`. Compensate any model delay in the adapter. One instance is cached per process. Use `fit_evidence` to replay inference without rerunning the model.
+Input is mono float audio at 22,050 Hz. Event arrays are ordered one-dimensional NumPy arrays of seconds from clip start, including any silence. Bars can be empty. Optional `phrase_starts` are starts of eights. `supporting_beats` can supply a second pulse estimate. Soft evidence uses `downbeat_scores` and `fps`, or `phrase_scores` and `phrase_fps`. Each score matrix has shape (models, frames) with probabilities in [0, 1]. Compensate any model delay in the adapter. One instance is cached per process. Use `fit_evidence` to replay inference without rerunning the model.
 
-Install the package and bake its weights into `beat_image` in `services/motion-api/modal_app.py`. Set `STEPWISE_BEAT_DETECTOR=my_model` in the deploy shell. This is operator configuration only. Built-ins are `beat-this` (default) and `beat-this-small`. Revert that setting and redeploy to roll back. Existing lessons and local edits stay unchanged.
+To replace just the downbeat estimator inside `detect`, choose an explicit base so the configured plug-in cannot recursively load itself.
+
+```python
+from dataclasses import replace
+from beat_detect import get_detector
+
+base = get_detector("beat-this").detect(mono, sample_rate)
+bars = self.predict_bars(mono, sample_rate, base.beats)
+return replace(base, downbeats=bars, downbeat_scores=None)
+```
+
+Clear the old soft scores when returning event times only. To replace just the phrase head, use `beat-this-single-pass` and `replace(base, phrase_starts=eights)`. See the distribution discovery test in [test_detectors.py](python/tests/test_detectors.py).
+
+Install the package and bake its weights into `beat_image` in `services/motion-api/modal_app.py`. Set `STEPWISE_BEAT_DETECTOR=my_model` in the deploy shell. This is operator configuration only. Built-ins are `beat-this` (default), `beat-this-single-pass` (no second pass for eights) and `beat-this-small` (one checkpoint). Revert that setting and redeploy to roll back. Existing lessons and local edits stay unchanged.
 
 ## Compare
 
@@ -56,7 +73,11 @@ Install the package and bake its weights into `beat_image` in `services/motion-a
 cd python
 uv sync
 uv run pytest
-uv run python -m beat_detect.evaluate ~/.stepwise-clips --model beat-this --model beat-this-small
+uv run python -m beat_detect.evaluate ~/.stepwise-clips --cuts \
+  --model beat-this --model beat-this-single-pass --model beat-this-small \
+  --output /tmp/stepwise-comparison.json
 ```
 
-Supply `--labels path.json` for another set in the format of `evaluation/labels/count_one.json`. Missing files and copied annotations are excluded. Check the denominator. The command scores tempo within 4%, then bar phase modulo four and exact eight phase modulo eight within 70 ms of a reference pulse. Existing labels were snapped to an earlier fitted grid. The offset measures agreement with that reference, **not** speaker latency or independent onset accuracy. The ten recorded fixtures have model evidence and bass accents only. They test bar selection, without the music needed to test the phrase heuristic. Reserve new songs with independently annotated beat times and eights for a release comparison.
+Supply `--labels path.json` for another set in the format of `evaluation/labels/count_one.json`. Missing files and copied annotations are excluded. Check the denominator. The command scores tempo within 4%, then bar phase modulo four and exact eight phase modulo eight within 70 ms of a reference pulse. It reports the fitted line and the actual playback grid separately. The raw reference may be a tap or an option selection. The other labels were snapped to an earlier fitted grid. These offsets measure agreement with an existing reference. Speaker latency needs a separate measurement.
+
+`--cuts` tests different starts within the same recording. Keep those related samples separate from full songs. The ten recorded fixtures have model evidence and bass accents only. They test bar selection, without the music needed to test the phrase heuristic. For a full timeline comparison against MIDI, see [measure_pulse.py](../../evaluation/measure_pulse.py). Reserve new songs with independently annotated beat times and eights for a release comparison.

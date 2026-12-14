@@ -169,6 +169,11 @@ def _fit_grid(beats: np.ndarray, unit: float | None = None) -> tuple[float, floa
         idx = np.concatenate([[0], np.cumsum(steps)])
         spc, phase = np.polyfit(idx, b, 1)
         off = np.abs(b - (phase + spc * idx)) > 0.25 * spc
+        # Continuous acceleration can put the first and last beats far
+        # from a straight line. When the local intervals agree, retain
+        # them before outlier rejection can discard an entire pickup.
+        if attempt == 0 and off.any() and tempo_map(b, spc, phase) is not None:
+            return float(spc), float(phase), idx, keep
         if attempt == 3 or not off.any() or (~keep).sum() + off.sum() > len(beats) / 2:
             return float(spc), float(phase), idx, keep
         keep[np.flatnonzero(keep)[off]] = False
@@ -256,20 +261,24 @@ def _count_total(count_one_s: float, seconds_per_count: float, clip_duration_s: 
     return max(1, int(np.floor((clip_duration_s - count_one_s) / seconds_per_count)) + 1)
 
 
+def decode_audio(source: str | Path) -> tuple[np.ndarray, int]:
+    """Decode clips identically in production, replay and cut tests."""
+    source = Path(source)
+    audio_path = source if source.suffix.lower() in _AUDIO_EXTS else _extract_audio(source)
+    try:
+        return librosa.load(str(audio_path), sr=22050, mono=True)
+    finally:
+        if audio_path != source:
+            audio_path.unlink(missing_ok=True)
+
+
 def propose_grid(source: str | Path, *, clip_duration_s: float | None = None,
                  detector: Detector | None = None) -> ProposedGrid:
     """Propose a beat grid for a clip. `source` may be a video (audio is
     extracted via ffmpeg) or an audio file directly. `clip_duration_s`, if
     given, fills in `count_total`; without it the field is left None (same
     reasoning as `endS` in core.ts — the caller owns the clip's true end)."""
-    source = Path(source)
-    audio_path = source if source.suffix.lower() in _AUDIO_EXTS else _extract_audio(source)
-    try:
-        y, sr = librosa.load(str(audio_path), sr=22050, mono=True)
-    finally:
-        if audio_path != source:
-            audio_path.unlink(missing_ok=True)
-
+    y, sr = decode_audio(source)
     detector = detector if detector is not None else get_detector()
     return fit_evidence(y, sr, detector.detect(y, sr), clip_duration_s=clip_duration_s, model=detector.info)
 
@@ -309,17 +318,27 @@ def fit_evidence(y: np.ndarray, sr: int, evidence: Evidence, *,
             count_idx, count_times = idx, beat_times[keep]
         count_one_s, count_one_confidence, count_one_alternates = _count_one(
             y, sr, count_times, count_idx, evidence, seconds_per_count, phase_s)
-        mapping = tempo_map(beat_times, seconds_per_count, phase_s)
+        mapping = tempo_map(beat_times, seconds_per_count, phase_s, evidence.supporting_beats)
         if mapping is not None:
             timed = mapping.tolist()
         if len(count_times) >= 8:
             k = int(round((count_one_s - phase_s) / seconds_per_count))
             pulses = mapping if mapping is not None else phase_s + seconds_per_count * np.arange(idx[-1] + 1)
-            shift, phrase_contrast = phrase_choice(y, sr, pulses[k:], evidence.phrase_starts)
+            shift, phrase_contrast = phrase_choice(y, sr, pulses[k:], evidence.phrase_starts,
+                                                   evidence.phrase_scores, evidence.phrase_fps)
             if shift:
                 count_one_s += shift * seconds_per_count
                 for alternate in count_one_alternates:
                     alternate.shift_counts -= shift
+            if mapping is not None and k + shift < len(mapping):
+                # A strong tempo change can move the fitted line past an
+                # adjacent beat, or outside the clip. Preserve which beat
+                # was selected when the viewer snaps to the local clock.
+                anchor = float(mapping[k + shift])
+                if count_one_s < 0 or abs(anchor - count_one_s) >= .4 * seconds_per_count:
+                    count_one_s = anchor
+                    for alternate in count_one_alternates:
+                        alternate.count_one_s = float(mapping[k + shift + alternate.shift_counts])
         if count_one_confidence < 0.5:
             warnings.append("the beat models disagree on which beat starts the bar; count 1 is a weak guess")
         # Regularity: tight, evenly-spaced intervals -> high confidence.

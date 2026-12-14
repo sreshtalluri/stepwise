@@ -4,7 +4,8 @@ from __future__ import annotations
 import numpy as np
 
 
-def tempo_map(beats: np.ndarray, spc: float, phase: float) -> np.ndarray | None:
+def tempo_map(beats: np.ndarray, spc: float, phase: float,
+              support: np.ndarray | None = None) -> np.ndarray | None:
     """A sparse or noisy tracker should not wobble a steady metronome.
 
     Only switch to local beat timing for *sustained* drift. Infer dropped
@@ -16,8 +17,7 @@ def tempo_map(beats: np.ndarray, spc: float, phase: float) -> np.ndarray | None:
     gaps = np.diff(beats)
     steps = np.maximum(1, np.rint(gaps / spc)).astype(int)
     periods = gaps / steps
-    if (steps.max() > 5 or np.any(np.abs(periods / spc - 1) > 0.25)
-            or abs(beats[0] - phase) > 0.48 * spc):
+    if steps.max() > 5 or np.any(np.abs(periods / spc - 1) > 0.25):
         return None
     idx = np.concatenate(([0], steps.cumsum()))
     errors = beats - (idx * spc + phase)
@@ -25,13 +25,42 @@ def tempo_map(beats: np.ndarray, spc: float, phase: float) -> np.ndarray | None:
     if np.max(np.abs(window)) < 0.045:
         return None
     times = np.interp(np.arange(idx[-1] + 1), idx, beats)
+    if support is not None and len(support):
+        # The secondary tracker may recover an omitted tick. Never let
+        # disagreeing events, extra subdivisions or a distant onset move
+        # the lattice. Work in linear memory on a long clip.
+        right = np.searchsorted(support, times)
+        left = support[np.maximum(0, right - 1)]
+        right = support[np.minimum(len(support) - 1, right)]
+        near = np.where(np.abs(left - times) <= np.abs(right - times), left, right)
+        close = np.abs(times - near) < min(.06, .125 * spc)
+        times[close] = (times[close] + near[close]) / 2
     # Symmetric, zero phase, no edge padding. A linear grid is invariant.
     times[1:-1] = np.convolve(times, [0.25, 0.5, 0.25], mode="valid")
     return times.round(6)
 
 
+def _two_bar_vote(bars: np.ndarray, scores: np.ndarray, fps: float) -> float:
+    """Signed contrast between 1 and 5, requiring repeated pairwise support."""
+    if len(bars) < 4:
+        return 0.
+    radius = max(1, round(.10 * fps))
+    at = np.stack([scores[:, max(0, i-radius):i+radius+1].max(axis=1, initial=0.)
+                   for i in np.rint(bars * fps).astype(int)], axis=1)
+    pairs = at[:, 1::2] - at[:, :len(bars) - 1:2]
+    margin = float(pairs.mean())
+    direction = np.sign(margin)
+    # A single drop, a tie, or heads voting in opposite directions
+    # cannot decide the musical phrase on their own.
+    if (abs(margin) < .25 or np.any(direction * pairs.mean(axis=1) < 0)
+            or (direction * pairs.mean(axis=0) > .15).sum() < 2):
+        return 0.
+    return margin
+
+
 def phrase_choice(mono: np.ndarray, sr: int, times: np.ndarray,
-                  phrase_starts: np.ndarray | None) -> tuple[int, float]:
+                  phrase_starts: np.ndarray | None, phrase_scores: np.ndarray | None = None,
+                  phrase_fps: float = 50.) -> tuple[int, float]:
     """Choose between alternating bars, independently of beat/bar inference.
 
     times starts on a candidate bar. Prefer a phrase model when it supplies
@@ -48,6 +77,10 @@ def phrase_choice(mono: np.ndarray, sr: int, times: np.ndarray,
         if votes.size:
             margin = float(votes.mean() * 2 - 1)
             return (4 if margin > 0 else 0), round(abs(margin), 3)
+    if phrase_scores is not None:
+        vote = _two_bar_vote(bars, phrase_scores, phrase_fps)
+        if vote:
+            return (4 if vote > 0 else 0), round(abs(vote), 3)
     if len(bars) < 5 or not mono.size or np.max(np.abs(mono)) < 1e-5:
         return 0, 0.0
     # Log RMS at short intervals, averaged per bar. A single loud drum

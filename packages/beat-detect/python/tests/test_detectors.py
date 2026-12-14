@@ -47,6 +47,44 @@ def test_config_selects_registered_model_only(monkeypatch):
         get_detector("nonexistent")
 
 
+def test_installed_factory_can_replace_downbeat_head_only(tmp_path, monkeypatch):
+    """Use actual distribution discovery and config, without downloading weights."""
+    from beat_detect import detectors
+
+    metadata = tmp_path / "stepwise_trial-1.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: stepwise-trial\nVersion: 1\n")
+    (metadata / "entry_points.txt").write_text(
+        "[stepwise.beat_detectors]\ntrial = stepwise_trial:Trial\n"
+    )
+    (tmp_path / "stepwise_trial.py").write_text("""
+from dataclasses import replace
+from beat_detect import ModelInfo, get_detector
+
+class Trial:
+    info = ModelInfo('trial bars', '1', 'test')
+
+    def detect(self, mono, sample_rate):
+        base = get_detector('beat-this-single-pass').detect(mono, sample_rate)
+        return replace(base, downbeats=base.beats[2::4], downbeat_scores=None)
+""")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("STEPWISE_BEAT_DETECTOR", "trial")
+    beats = np.arange(.1, 16., .5)
+    original = Evidence(beats, beats[::4], np.zeros((1, 800)))
+    monkeypatch.setattr(detectors.BeatThis, "detect", lambda *_: original)
+    try:
+        plugin = get_detector()
+        assert get_detector() is plugin
+        mono = np.zeros(16 * 22050)
+        result = fit_evidence(mono, 22050, plugin.detect(mono, 22050), model=plugin.info)
+        assert result.model.name == "trial bars"
+        assert result.bpm == pytest.approx(120.)
+        assert result.playback_count_one_s == pytest.approx(beats[2])
+    finally:
+        detectors._load_detector.cache_clear()
+
+
 @pytest.mark.parametrize("times", [[1, 1], [0.1, 0.10000001], [2, 1], [np.nan], [np.inf], [-1], [11]])
 def test_bad_detector_evidence_rejected(times):
     with pytest.raises(ValueError):
@@ -99,3 +137,81 @@ def test_audit_separates_nominal_and_audible_phase():
 def test_count_total_uses_same_floor_as_typescript_on_a_binary_rounding_edge():
     from beat_detect.propose import _count_total
     assert _count_total(0, .1, 1.0) == 11
+def test_acceleration_keeps_the_first_pulse_and_the_phrase():
+    # A line through the middle would put count 1 closer to a different beat.
+    intervals = np.linspace(.54, .46, 95)
+    expected = np.r_[.12, .12 + np.cumsum(intervals)]
+    model = Evidence(expected, expected[3::4], phrase_starts=expected[7::8])
+    proposal = fit_evidence(np.zeros(48 * 22050), 22050, model)
+    assert len(proposal.beat_times_s) == len(expected)
+    assert proposal.playback_count_one_s == pytest.approx(expected[7], abs=.001)
+    assert np.max(np.abs(proposal.beat_times_s - expected)) < .001
+
+
+def test_second_pulse_can_refine_drift_but_never_invent_subdivisions():
+    true = np.r_[.1, .1 + np.cumsum(np.linspace(.54, .46, 47))]
+    support = true.copy()
+    support[5] += .18
+    support[10] -= .015
+    times = tempo_map(true, .5, .1, support)
+    uncorrected = tempo_map(true, .5, .1)
+    assert len(times) == len(true)
+    assert times[5] == uncorrected[5]
+    assert 0 < uncorrected[10] - times[10] < .008
+    assert tempo_map(.1 + np.arange(24) * .5, .5, .1, support) is None
+
+
+def test_two_bar_pass_needs_repeated_support_and_respects_phrase_labels():
+    beats = np.arange(.1, 16, .5)
+    probs = np.zeros((2, 16 * 25))
+    xy = np.rint(beats[4::8] * 25).astype(int)
+    probs[:, xy[0]] = .99
+    mono = np.zeros(16000)
+    assert phrase_choice(mono, 1000, beats, None, probs, 25) == (0, 0)
+    probs[:, xy] = .90
+    assert phrase_choice(mono, 1000, beats, None, probs, 25) == (4, .90)
+    assert phrase_choice(mono, 1000, beats, beats[::8], probs, 25) == (0, 1)
+    probs[0, xy] = 0
+    probs[0, xy - 50] = .3
+    assert phrase_choice(mono, 1000, beats, None, probs, 25) == (0, 0)
+
+
+def test_rescue_uses_only_a_coherent_second_opinion_of_comparable_length():
+    from beat_detect.detectors import _choose_pulse
+    reference = np.arange(.1, 24, .5)
+    # Excess subdivisions, a different pulse in a few gaps.
+    noisy = np.sort(np.r_[reference, reference[::3] + .15])
+    primary = noisy, noisy[::4]
+    other = reference, reference[::4]
+    assert np.array_equal(_choose_pulse(primary, other)[0], reference)
+    assert np.array_equal(_choose_pulse(primary, (reference[:18], reference[:18:4]))[0], noisy)
+    # A single omitted event is fine.
+    assert np.array_equal(_choose_pulse((np.delete(reference, 2), other[1]), other)[0],
+                          np.delete(reference, 2))
+
+
+def test_slow_track_needs_supported_intervening_bars_to_double():
+    from beat_detect.detectors import _choose_pulse
+    ticks = np.arange(.02, 25, .96)
+    primary = ticks, ticks[::4]
+    assert np.array_equal(_choose_pulse(primary, primary)[1], ticks[::4])
+    assert np.array_equal(_choose_pulse(primary, (ticks, ticks[1::2]))[1], ticks[::4])
+    assert np.array_equal(_choose_pulse(primary, (ticks, ticks[::2]))[1], ticks[::2])
+
+
+def test_cuts_keep_the_labelled_phase_even_before_clip_start():
+    from beat_detect.evaluate import cuts
+    ref = dict(spc=.5, count_one_s=.04, raw=.09)
+    cases = list(cuts(ref, np.arange(12000), 1000))
+    assert len(cases) == 8
+    assert [i for i, _, _ in cases] == list(range(1, 9))
+    for i, shifted, _ in cases:
+        assert shifted["count_one_s"] == pytest.approx((1.27 - i) * .5)
+        assert shifted["raw"] - shifted["count_one_s"] == pytest.approx(.05)
+    assert ref["count_one_s"] == .04
+
+
+@pytest.mark.parametrize("bad", [np.array([[np.inf]]), np.full((2, 30), -1), np.zeros(30)])
+def test_rejects_invalid_phrase_scores(bad):
+    with pytest.raises(ValueError):
+        Evidence(np.array([]), np.array([]), phrase_scores=bad).validate(10)

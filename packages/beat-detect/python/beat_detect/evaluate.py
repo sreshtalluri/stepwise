@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from .detectors import get_detector
-from .propose import ProposedGrid, propose_grid
+from .propose import ProposedGrid, decode_audio, fit_evidence
 
 
 def score(label: dict, one: float, bpm: float) -> dict:
@@ -56,12 +56,31 @@ def summarize(rows: list[dict], key: str) -> dict:
     return summary
 
 
+def cuts(label: dict, mono: np.ndarray, sr: int):
+    """Start just before each count of the first labelled eight.
+
+    Always use the reference clock. Negative reference times preserve
+    phase without rounding a partial opening bar to a whole one.
+    """
+    for i in range(8):
+        start = round((label["count_one_s"] + (i - .27) * label["spc"]) * sr)
+        audio = mono[start:] if start >= 0 else np.pad(mono, (-start, 0))
+        if len(audio) < sr * label["spc"] * 8:
+            continue
+        shifted = {**label, "count_one_s": label["count_one_s"] - start / sr}
+        if isinstance(label.get("raw"), (float, int)):
+            shifted["raw"] = label["raw"] - start / sr
+        yield i + 1, shifted, audio
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--labels", type=Path,
                         default=Path(__file__).resolve().parents[4] / "evaluation/labels/count_one.json")
     parser.add_argument("--model", action="append")
+    parser.add_argument("--cuts", action="store_true",
+                        help="Also test eight different starts per recording. Report separately.")
     parser.add_argument("--output", type=Path, help="Save the per-clip comparisons for a local audit")
     args = parser.parse_args()
     labels = json.loads(args.labels.read_text())["labels"]
@@ -76,19 +95,29 @@ def main() -> None:
     for model in args.model or [None]:
         detector = get_detector(model)
         print(f"\n{detector.info.name} {detector.info.version}")
-        rows = []
+        rows, variants = [], []
         for label in sample:
-            result = propose_grid(files[label["clip"]], detector=detector)
+            y, sr = decode_audio(files[label["clip"]])
+            result = fit_evidence(y, sr, detector.detect(y, sr), model=detector.info)
             row = compare(label, result)
             rows.append(row)
             print(f"{label['clip']:20s} {row['bpm']:6.2f} bpm  1 at {row['nominal_s']:.3f}s"
                   f" -> {row['playback_s']:.3f}s playback  {row['playback']}")
+            if args.cuts:
+                for count, ref, audio in cuts(label, y, sr):
+                    grid = fit_evidence(audio, sr, detector.detect(audio, sr), model=detector.info)
+                    variants.append({**compare(ref, grid), "starts_on": count})
         totals = {k: summarize(rows, k) for k in ("nominal", "playback", "raw")}
         for k, v in totals.items():
             if v["n"]:
                 print(f"  {k:9s}  " + "  ".join(f"{m} {v[m]}/{v['n']}" for m in ("tempo", "bar", "eight"))
                       + f"  median absolute offset {v['median_abs_ms']:.2f} ms")
-        reports.append({"model": vars(detector.info), "rows": rows, "totals": totals})
+        report = {"model": vars(detector.info), "rows": rows, "totals": totals}
+        if args.cuts:
+            cut_totals = summarize(variants, "playback")
+            print("  Recut playback (related samples)", cut_totals)
+            report.update(cuts=variants, cut_totals=cut_totals)
+        reports.append(report)
     if args.output:
         args.output.write_text(json.dumps(reports, indent=2, allow_nan=False) + "\n")
 

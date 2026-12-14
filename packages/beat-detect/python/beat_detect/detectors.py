@@ -32,19 +32,24 @@ class Evidence:
     fps: float = 50.0
     # Optional trained phrase head. These are starts of eights, not bars.
     phrase_starts: np.ndarray | None = None
+    # A second pulse estimate may refine local timing when the two agree.
+    supporting_beats: np.ndarray | None = None
+    # Optional scores for the first of two bars, on their own time base.
+    phrase_scores: np.ndarray | None = None
+    phrase_fps: float = 50.0
 
     def validate(self, duration_s: float) -> None:
-        for values in (self.beats, self.downbeats, self.phrase_starts):
+        for values in (self.beats, self.downbeats, self.phrase_starts, self.supporting_beats):
             if values is None:
                 continue
             if (values.ndim != 1 or len(values) > 10 * duration_s + 8
                     or not np.isfinite(values).all() or (values < 0).any()
                     or (values > duration_s + 0.1).any() or (np.diff(values) < 0.06).any()):
                 raise ValueError("Detector events must be ordered, finite clip times at least 60 ms apart")
-        p = self.downbeat_scores
-        if p is not None and (p.ndim != 2 or not p.size or not np.isfinite(p).all()
-                              or p.min() < 0 or p.max() > 1 or not 0 < self.fps <= 10000):
-            raise ValueError("Expected downbeat probabilities [models, frames] and a positive frame rate")
+        for p, rate in ((self.downbeat_scores, self.fps), (self.phrase_scores, self.phrase_fps)):
+            if p is not None and (p.ndim != 2 or not p.size or not np.isfinite(p).all()
+                                  or p.min() < 0 or p.max() > 1 or not 0 < rate <= 10000):
+                raise ValueError("Expected probabilities [models, frames] and a positive frame rate")
 
 
 class Detector(Protocol):
@@ -53,12 +58,46 @@ class Detector(Protocol):
     def detect(self, mono: np.ndarray, sample_rate: int) -> Evidence: ...
 
 
+def _choose_pulse(primary, secondary):
+    """Use the other tracker only for clear, repeatable pulse failures.
+
+    Keep both sets of bar probabilities. In a slow passage, one model
+    hearing *every* intervening bar is evidence for the faster reading.
+    A slow tempo alone is insufficient.
+    """
+    beats, bars = primary
+    other, other_bars = secondary
+    if len(other) < 12:
+        return beats, bars, other
+    intervals = np.diff(other)
+    period = np.median(intervals)
+    steady = np.mean(np.abs(intervals / period - 1) > .25) < .05
+    if not steady or not .25 <= period <= 1.5:
+        return beats, bars, other
+    if len(beats) < 4:
+        return other, other_bars, beats
+    gaps = np.diff(beats)
+    base = np.median(gaps)
+    if (other[-1] - other[0] >= .85 * (beats[-1] - beats[0])
+            and np.mean(np.abs(gaps / base - 1) > .25) > .08):
+        return other, other_bars, beats
+    if (base > 60 / 70 and abs(base / period - 1) < .08
+            and len(bars) >= 3 and len(other_bars) >= 6
+            and abs(np.median(np.diff(bars)) / base - 4) < .25
+            and np.mean(np.abs(np.diff(other_bars) / base - 2) < .2) >= .8
+            and np.mean(np.min(np.abs(bars[:, None] - other_bars), axis=1) < .1) >= .8):
+        return beats, other_bars, other
+    return beats, bars, other
+
+
 class BeatThis:
     """Default uses two soft heads. The small variant is a CPU alternative."""
 
-    def __init__(self, models: tuple[str, ...] = ("final0", "small0")):
+    def __init__(self, models: tuple[str, ...] = ("final0", "small0"), *, two_bar_pass: bool = True):
         self.models = models
-        self.info = ModelInfo(f"Beat This! ({' + '.join(models)})", "beat-this==1.1.0", "MIT")
+        self.two_bar_pass = two_bar_pass and len(models) > 1
+        label = " + two-bar pass" if self.two_bar_pass else ""
+        self.info = ModelInfo(f"Beat This! ({' + '.join(models)}){label}", "beat-this==1.1.0", "MIT")
 
     @lru_cache(maxsize=2)
     def _load(self):
@@ -74,14 +113,38 @@ class BeatThis:
             spect = primary.signal2spect(mono, sample_rate)
             beat, down = primary.spect2frames(spect)
             beats, downbeats = primary.frames2beats(beat, down)
-            probs = torch.sigmoid(torch.stack([down, *(m(spect)[1] for m in others)])).numpy()
-        return Evidence(np.asarray(beats, float), np.asarray(downbeats, float), probs, 50.0)
+            extra = [m(spect) for m in others]
+            probs = torch.sigmoid(torch.stack([down, *(d for _, d in extra)])).numpy()
+            support = None
+            if extra:
+                beats, downbeats, support = _choose_pulse(
+                    (beats, downbeats), primary.frames2beats(*extra[0]))
+            phrase = None
+            phrase_fps = 50.
+            if self.two_bar_pass and len(beats) >= 16:
+                # Hear two bars as one. Compress *time* on the mel bands
+                # so the half-time pulse lands near 120 BPM. This is a
+                # separate vote on 1 vs 5 and cannot change the tempo.
+                period = float(np.median(np.diff(beats)))
+                if 0.3 <= period <= 0.9:
+                    speed = 4 * period
+                    phrase_fps /= speed
+                    fast = torch.nn.functional.interpolate(
+                        spect.T[None], scale_factor=1 / speed, mode="linear", align_corners=False,
+                    )[0].T.contiguous()
+                    heads = [m(fast)[1] for m in (primary.spect2frames, *others)]
+                    phrase = torch.sigmoid(torch.stack(heads)).numpy()
+        return Evidence(np.asarray(beats, float), np.asarray(downbeats, float), probs,
+                        supporting_beats=np.asarray(support, float) if support is not None else None,
+                        phrase_scores=phrase, phrase_fps=phrase_fps)
 
 
 @lru_cache(maxsize=4)
 def _load_detector(name: str) -> Detector:
     if name == "beat-this":
         return BeatThis()
+    if name == "beat-this-single-pass":
+        return BeatThis(two_bar_pass=False)
     if name == "beat-this-small":
         return BeatThis(("small0",))
     # Deployment config only. Never load Python modules from a user request.
