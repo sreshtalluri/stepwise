@@ -1,11 +1,25 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aroundLoop, loopFor, mediaAt, nextSeekLatency, steadyOffset, untilWrap, wrapsAt, type TimeMap } from "./clockMap";
+import { aroundLoop, loopFor, mediaAt, nextSeekLatency, playStart, steadyOffset, untilWrap, wrapsAt, type TimeMap } from "./clockMap";
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} vs ${b}`);
 
 // Music at media 4.0 when the context reads 100, half speed, looping [4, 6).
 const map: TimeMap = { output: 100, input: 4, rate: 0.5, loop: [4, 6] };
+
+test("a fresh start keeps the first beat and brings the playing video onto its clock", () => {
+  for (const rate of [.5, .75, 1, 1.5, 2]) {
+    const { ahead, easeS, blockMs } = playStart(rate, 0);
+    assert.ok(ahead * 1000 > blockMs / 2);
+    const timing = { output: ahead, input: 1.2, rate, loop: null };
+    near(mediaAt(timing, ahead), 1.2);
+    near(mediaAt(timing, easeS), 1.2 + .25 * easeS);
+  }
+  assert.equal(playStart(.25, 0).easeS, 0);
+  assert.ok(playStart(.25, 0).blockMs < playStart(1, 0).blockMs);
+  assert.equal(playStart(1, -150).easeS, 0);
+  assert.ok(playStart(.3, 250).easeS <= .19);
+});
 
 test("no loop: a straight line at the playback rate", () => {
   const plain = { ...map, loop: null };

@@ -12,7 +12,8 @@
     "cf:build": "npm run assets && STEPWISE_CF_BUILD=1 next build && node scripts/flatten-standalone.mjs && opennextjs-cloudflare build --skipNextBuild && node scripts/worker-assets.mjs",
     "cf:preview": "npm run cf:build && opennextjs-cloudflare preview",
     "cf:deploy": "npm run cf:build && opennextjs-cloudflare deploy",
-    "test:browser": "node --test test/studio.browser.mjs"
+    "test:browser": "node --test test/studio.browser.mjs",
+    "test:audio": "node --test test/audio.browser.mjs"
   },
   "dependencies": {
     "@react-three/drei": "10.7.8",

@@ -21,6 +21,20 @@ export interface TimeMap {
   loop: Loop | null;
 }
 
+/** A new play needs enough rendering time for the first drum hit. The
+ * worklet's default analysis block is 120 ms. At quarter speed its faint
+ * pre-echo stretches across much of a beat, so use a shorter block. */
+export function playStart(rate: number, offsetMs: number) {
+  const blockMs = rate <= .35 ? 48 : 120;
+  const ahead = (blockMs / 2 + 18) / 1000;
+  // Let the muted video start in the user's gesture. Ease it in at the
+  // minimum supported rate, until picture and sound meet. A decoder
+  // already waiting for a seek needs no extra hold.
+  const lead = Math.max(0, ahead + offsetMs / 1000);
+  const easeS = rate <= .25 ? 0 : Math.min(.19, lead * rate / (rate - .25));
+  return { blockMs, ahead, easeS };
+}
+
 const raw = (map: TimeMap, at: number) => map.input + (at - map.output) * map.rate;
 
 /** How many times the loop has wrapped by context time `at`. */

@@ -4,7 +4,7 @@ import { alignSong } from "../../lib/localLesson";
 
 import { useEffect, useRef } from "react";
 import {
-  aroundLoop, loopFor, mediaAt, nextSeekLatency, SEEK_LATENCY_START_S, steadyOffset, untilWrap, wrapsAt,
+  aroundLoop, loopFor, mediaAt, nextSeekLatency, playStart, SEEK_LATENCY_START_S, steadyOffset, untilWrap, wrapsAt,
   type Loop, type TimeMap,
 } from "../../lib/clockMap";
 
@@ -42,6 +42,8 @@ import {
 
 export interface AudioClock {
   ctx: AudioContext;
+  /** Save the exact requested frame before the browser advances it. */
+  preparePlay(video: HTMLVideoElement): void;
   /** Music is coming from here right now (else the video's own sound is). */
   engaged: boolean;
   rate: number;
@@ -284,6 +286,9 @@ export function useAudioClock(
     if (!video || !ctx || !url) return;
     let cancelled = false;
     let stretch: any = null;
+    let blockMs = 120;
+    let requested: number | undefined;
+    let easeUntil = 0;
     let stopWaiting: (() => void) | undefined;
     if (replacement) video.muted = true;
     let map: TimeMap = { output: 0, input: 0, rate: 1, loop: null };
@@ -320,6 +325,10 @@ export function useAudioClock(
     const heard = (perfMs: number) => ctxTimeAt(ctx, perfMs) - offsetRef.current / 1000;
     const clock: AudioClock = {
       ctx,
+      preparePlay: (v) => {
+        // The tiny poster fragment in frameSource belongs to frame zero.
+        if (v === video) requested = v.currentTime <= .0011 ? 0 : v.currentTime;
+      },
       engaged: false,
       rate: speedRef.current,
       mediaAt: (at) => mediaAt(map, at),
@@ -334,19 +343,16 @@ export function useAudioClock(
       clockEvents?.dispatchEvent(new Event("change"));
     };
 
-    /**
-   * The music plays media `input` from 30 ms on, looping if a loop is set.
-   * The stretcher's own latency is NOT added here: its worklet already adds
-   * outputLatency to the time it plays and inputLatency to the input it reads, so
-   * `output`/`input` land as booked at every rate. On the beep clip (2026-11-28) the
-   * half-peak onset of each music beep sits 0..+11 ms from the click at 1x..0.25x,
-   * Chromium and WebKit. What reads as the music running early at slow speeds
-   * (−30 ms at 0.5x, −150 ms at 0.25x) is the stretch's pre-echo: the 120 ms window,
-   * slowed down, smears a beat's start ±60 ms/rate, about −20 dB, ahead of it.
-   */
-    const book = (input: number) => {
-      const output = ctx.currentTime + AHEAD_S;
+    // The worklet compensates its own analysis latency in steady state.
+    // Schedule early enough to render the very first attack on a new play.
+    const book = (input: number, ahead = AHEAD_S) => {
+      const output = ctx.currentTime + ahead;
       const rate = speedRef.current;
+      const desired = playStart(rate, 0).blockMs;
+      if (desired !== blockMs) {
+        blockMs = desired;
+        stretch.configure({ blockMs: desired, intervalMs: desired / 4 });
+      }
       map = { output, input, rate, loop: loopFor(loopRef.current, input) };
       wrapsSeen = 0;
       preSeeked = false;
@@ -367,29 +373,45 @@ export function useAudioClock(
       video.currentTime = to;
     };
 
-    const start = () => {
+    const finishEase = () => {
+      if (!easeUntil) return;
+      easeUntil = 0;
+      video.playbackRate = speedRef.current;
+    };
+    const start = (target?: number) => {
       if (!stretch || cancelled) return;
+      finishEase();
       if (ctx.state !== "running") {
         // Not unlocked by a tap yet: the video's own sound carries this play.
         clock.engaged = false;
         video.muted = replacement;
-        void ctx.resume().then(() => { if (!video.paused && !cancelled) start(); }).catch(() => {});
+        void ctx.resume().then(() => { if (!video.paused && !cancelled) start(target); }).catch(() => {});
         changed();
         return;
       }
       const now = performance.now();
       const lp = loopRef.current;
-      let from = video.currentTime;
+      let from = target ?? video.currentTime;
       // Playing on past the loop's end goes back to its start, as it always has.
       if (lp && from >= lp[1]) seekPicture((from = lp[0]), now);
-      // The sound booked now is heard a moment later (and the learner's nudge later
-      // still): by then the picture is this far on. Folded if that crosses the loop's end.
-      const lead = AHEAD_S + offsetRef.current / 1000;
-      book(Math.max(0, mediaAt({ output: 0, input: from, rate: speedRef.current, loop: loopFor(lp, from) }, lead)));
       video.muted = true;
+      if (target != null) {
+        const { ahead, easeS } = playStart(speedRef.current, offsetRef.current);
+        book(from, ahead);
+        if (easeS > 0 && !video.seeking) {
+          easeUntil = ctx.currentTime + easeS;
+          video.playbackRate = .25;
+        }
+      } else {
+        // Already playing during the handoff from the video's own audio.
+        const lead = AHEAD_S + offsetRef.current / 1000;
+        book(Math.max(0, mediaAt({ output: 0, input: from, rate: speedRef.current, loop: loopFor(lp, from) }, lead)));
+      }
       lastFix = now;
     };
     const stop = () => {
+      finishEase();
+      requested = undefined;
       if (!stretch) return;
       stretch.schedule({ active: false, output: ctx.currentTime });
       clock.engaged = false;
@@ -398,6 +420,11 @@ export function useAudioClock(
     // A new speed or loop: the music carries on from where it is.
     restart.current = () => {
       if (!clock.engaged) return;
+      if (ctx.currentTime < map.output) {
+        book(map.input, map.output - ctx.currentTime);
+        return;
+      }
+      finishEase();
       const next = clock.mediaAt(ctx.currentTime + AHEAD_S);
       const lp = loopRef.current;
       // A newly chosen range may exclude the old clock position. Don't
@@ -413,7 +440,10 @@ export function useAudioClock(
       if (clock.engaged) start();
     };
 
-    const onPlay = () => start();
+    const onPlay = () => {
+      start(requested);
+      requested = undefined;
+    };
     const onPause = () => stop();
     const onEnded = () => {
       // The video ran out before the wrap reached it (a loop up to the last frame).
@@ -422,8 +452,10 @@ export function useAudioClock(
       void video.play().catch(() => {});
     };
     const onSeeking = () => {
-      if (selfSeek) return;
-      if (!video.paused) start();
+      if (selfSeek || video.paused || requested != null) return;
+      // WebKit can deliver this after "play" for the same target.
+      if (clock.engaged && ctx.currentTime < map.output && Math.abs(video.currentTime - map.input) < .003) return;
+      start(video.currentTime);
     };
     const landed = (resumedMs: number, shownMs: number, media: number) => {
       if (!sent) return;
@@ -460,6 +492,7 @@ export function useAudioClock(
     const follow = () => {
       raf = requestAnimationFrame(follow);
       if (!clock.engaged || video.paused) return;
+      if (easeUntil && ctx.currentTime >= easeUntil) finishEase();
       const now = performance.now();
       const lp = map.loop;
       if (lp) {

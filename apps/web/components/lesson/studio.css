@@ -362,7 +362,7 @@
   .st-hint { margin-top: 7px; }
   .st-step-footer { padding: 10px 14px; gap: 5px; }
   .st-step-play { padding-block: 6px; }
-  .st-step-footer > p { display: none; }
+  .st-side .st-step-footer > p:not([role="alert"]) { display: none; }
   .st-timeline, .st-track { height: 32px; }
   .st-transport { min-height: 48px; }
   .studio .st-play { height: 46px; width: 46px; }

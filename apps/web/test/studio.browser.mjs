@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chromium, devices, firefox, webkit } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
+import { installSilentAudio } from "./silentAudio.mjs";
 
 const origin = process.env.STUDIO_URL || "http://127.0.0.1:3036";
 const sample = "/lesson/side-to-side";
@@ -139,11 +140,12 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
     const visit = (path) => page.goto(path, { waitUntil: "load" });
     const dialog = () => page.locator("dialog[open]");
     before(async () => {
-      browser = await engine.launch(engine === chromium ? { args: ["--enable-unsafe-swiftshader"] } : {});
+      browser = await engine.launch(engine === chromium ? { args: ["--enable-unsafe-swiftshader", "--mute-audio"] } : {});
     });
     beforeEach(async () => {
       errors = [];
       context = await browser.newContext({ baseURL: origin, ...options });
+      await installSilentAudio(context);
       page = await context.newPage();
       page.setDefaultTimeout(15000);
       page.setDefaultNavigationTimeout(45000);
@@ -396,6 +398,111 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await ready(page);
       await (await steps()).getByText("My arm swing", { exact: true }).first().waitFor();
       assert.equal(await list.locator('[data-done="true"]').count(), 1);
+    });
+
+    test("names, marks and free practice survive late timing, new dancers and reload", async () => {
+      const doc = JSON.parse(readFileSync(mp4.replace(/mp4$/, "json"), "utf8"));
+      const times = doc.sample_times_s.filter((_, i) => i % 2 === 0);
+      const dancers = [1, 2].map(id => ({
+        id, points: times.map(t => Array.from({ length: 17 }, (_, j) =>
+          [.3 * id + .08 * Math.sin(j + 4 * t), .2 + .024 * j])),
+      }));
+      let finished = false;
+      await page.route(/\/api\/jobs\/job_steps_qa(?:\/.*)?$/, route => {
+        const key = new URL(route.request().url()).pathname.split("/").pop();
+        if (key === "job_steps_qa") return route.fulfill({ json: { job_id: key,
+          stage_message: "Preparing the lesson", progress: finished ? 1 : .4,
+          state: finished ? "succeeded" : "processing", milestones: {} } });
+        if (key === "video") return route.continue({ url: new URL("/sample/side-to-side.mp4", origin).href });
+        if (key === "result") return route.fulfill({ json: doc });
+        if (key === "detections") return route.fulfill({ json: { times, dancers, fps: 15,
+          width: 768, height: 960, routines: [{ lead: 1, members: [1, 2] }] } });
+        return route.fulfill({ status: 404 });
+      });
+      const showList = async () => {
+        if (mobile) await press(/^Step by step/);
+        return mobile ? dialog() : page.locator(".st-side");
+      };
+      const closeList = async () => { if (mobile) await press("Close"); };
+      const title = "Left foot behind";
+      const checkMarked = async () => {
+        const list = await showList();
+        await list.locator('[data-done="true"]').getByText(title, { exact: true }).waitFor();
+        assert.equal(await list.locator('[data-done="true"]').count(), 1);
+        await closeList();
+      };
+      await visit("/job/job_steps_qa");
+      await ready(page);
+      await page.getByRole("slider", { name: "Video position" }).fill("6.27");
+      await ready(page, 6.27);
+      await press("Play");
+      await page.waitForFunction(() => document.querySelector(".ls-video").currentTime > 6.7);
+      await press("Pause");
+      const paused = await page.locator(".ls-video").evaluate(v => v.currentTime);
+      await showList();
+      await press("Edit step 2");
+      await page.locator("#st-name").fill(title);
+      await press("Save");
+      await showList();
+      await press("Edit step 2");
+      await press("Mark as learned");
+      const resume = await page.evaluate(() => JSON.parse(localStorage.getItem("stepwise.practice.v1.job_steps_qa.beat")).resume);
+      assert.ok(Math.abs(resume - paused) < .1, "A later edit lost the pause point");
+      // Let analysis finish while typing. The meaning of "step 4" may
+      // change, but the editor must still point at the original movement.
+      await showList();
+      await press("Edit step 4");
+      const range = page.getByRole("slider", { name: "Cut position" });
+      const edges = async () => [await range.getAttribute("min"), await range.getAttribute("max")];
+      const original = await edges();
+      await page.locator("#st-name").fill("Turn and stop");
+      finished = true;
+      await page.locator('[aria-label="Choose a dancer"]').waitFor({ state: "attached" });
+      assert.deepEqual(await edges(), original);
+      await press("Save");
+      await checkMarked();
+      await press(/^Counts and timing/);
+      await press("Set 1 exactly here");
+      await press("Done");
+      await checkMarked();
+      await press("Choose a dancer");
+      await dialog().locator(".st-person").nth(1).click();
+      const list = await showList();
+      assert.equal(await list.locator('[data-done="true"]').count(), 0);
+      assert.equal(await list.getByText(title, { exact: true }).count(), 0);
+      await closeList();
+      await press("Choose a dancer");
+      await dialog().locator(".st-person").first().click();
+      await page.reload();
+      await ready(page);
+      await button(page, "Choose a dancer").waitFor();
+      await checkMarked();
+      const kept = await showList();
+      const saved = kept.locator(".st-step").filter({ hasText: "Turn and stop" });
+      await saved.locator(".st-edit").click();
+      assert.deepEqual(await edges(), original);
+    });
+
+    test("a blocked notebook warns on pause and keeps edits in this visit", async () => {
+      await page.addInitScript(() => {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (key.startsWith("stepwise.practice.")) throw new DOMException("Full", "QuotaExceededError");
+          return write.call(this, key, value);
+        };
+      });
+      await visit(sample);
+      await ready(page);
+      await press("Play");
+      await page.waitForFunction(() => document.querySelector(".ls-video").currentTime > .8);
+      await press("Pause");
+      if (mobile) await press(/^Step by step/);
+      await page.getByText(/Changes last for this visit/).waitFor();
+      await press("Edit step 2");
+      await page.locator("#st-name").fill("Keep for now");
+      await press("Save");
+      if (mobile) await press(/^Step by step/);
+      await page.getByText("Keep for now", { exact: true }).first().waitFor();
     });
 
     test("mirror, 3D back view and rotation into narrow heights", async () => {

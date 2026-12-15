@@ -114,19 +114,27 @@ export function Steps({ l, p, edit, close }: Props) {
 
 /** Editor can be opened for any step, even while a different one is playing. */
 export function StepEditor({ l, p, i, close }: { l: Lesson; p: Practice; i: number; close: () => void }) {
-  const s = p.steps[i];
+  // An analysis update can change every suggested cut while this dialog
+  // is open. Keep the selected interval and its neighbours until dismissal.
+  const [draft] = useState(() => ({ steps: p.steps, dancer: l.trackId }));
+  const s = draft.steps[i];
   const [title, setTitle] = useState(s?.title ?? "");
   const [problem, setProblem] = useState("");
   const grid = l.structure.grid;
-  if (!s) return <button onClick={close}>Return to steps</button>;
+  if (!s || s.start >= l.endS || (draft.dancer != null && draft.dancer !== l.trackId)) {
+    return <div className="st-fields">
+      <p>The available steps changed. Reopen the movement you want to edit.</p>
+      <button onClick={close}>Return to lesson</button>
+    </div>;
+  }
   const adjust = (kind: Parameters<Practice["edit"]>[1], at = l.timeRef.current) => {
-    if (p.edit(i, kind, at)) close();
+    if (p.edit(i, kind, at, draft.steps)) close();
     else setProblem("Keep at least 0.12 seconds in each step and stay inside the video.");
   };
   const done = p.learned.has(stepKey(s));
   const at = (t: number, d: number) => timeOfCount(grid, countAtTime(grid, t) + d);
   return <div className="st-fields">
-    <form onSubmit={(e) => { e.preventDefault(); p.rename(i, title); close(); }}>
+    <form onSubmit={(e) => { e.preventDefault(); p.rename(s, title); close(); }}>
       <label htmlFor="st-name">Name this step</label>
       <div className="st-row"><input id="st-name" maxLength={60} value={title} onChange={(e) => setTitle(e.target.value)}/>
         <button className="st-action">Save</button></div>
@@ -143,7 +151,7 @@ export function StepEditor({ l, p, i, close }: { l: Lesson; p: Practice; i: numb
     </label>
     <div className="st-row">
       <button className="st-soft" onClick={() => adjust("split")}><Scissors size={16}/>Split here</button>
-      <button className="st-soft" disabled={!p.steps[i + 1]} onClick={() => adjust("merge")}><ChevronsRight size={16}/>Merge next</button>
+      <button className="st-soft" disabled={!draft.steps[i + 1]} onClick={() => adjust("merge")}><ChevronsRight size={16}/>Merge next</button>
     </div>
     <p>Move an edge by a quarter count. This also adjusts the neighboring step.</p>
     {(["start", "end"] as const).map((kind) => <div key={kind} className="st-row">
@@ -152,6 +160,6 @@ export function StepEditor({ l, p, i, close }: { l: Lesson; p: Practice; i: numb
       <button className="st-soft" aria-label={kind + " later"} onClick={() => adjust(kind, at(s[kind], .25))}>¼<ChevronRight size={16}/></button>
     </div>)}
     {problem && <p role="alert">{problem}</p>}
-    <button className="st-soft" onClick={() => { p.mark(i); close(); }}>{done ? <Undo2/> : <Check/>}{done ? "Mark as still learning" : "Mark as learned"}</button>
+    <button className="st-soft" onClick={() => { p.mark(i, false, draft.steps); close(); }}>{done ? <Undo2/> : <Check/>}{done ? "Mark as still learning" : "Mark as learned"}</button>
   </div>;
 }

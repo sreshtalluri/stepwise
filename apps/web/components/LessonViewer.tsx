@@ -143,6 +143,7 @@ function useLesson(
   const attemptPlay = useCallback(() => {
     if (!video) return;
     unlockAudio();
+    if (video.paused) clockRef.current?.preparePlay(video);
     setError("");
     void video.play().catch((e) => {
       if (e.name !== "AbortError") setError(e.name === "NotAllowedError" ?
