@@ -1,12 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { countAtTime, type CountGrid } from "../../../packages/navigation/src/core";
-import { clock, edges, fromSeconds, shiftedLoop, strideTo } from "./transport";
+import { clock, edges, fromSeconds, shiftedLoop, strideTo, visibleCount } from "./transport";
 import { earlyProposal, isDetections } from "./flow";
 import { sections, type MotionFrame } from "./practicePlan";
 
 const grid: CountGrid = { countOneS: .24, countTotal: 6, secondsPerCount: .5, beatTimesS: [.24,.74,1.24,1.75,2.34,2.8] };
 const near = (a: number, b: number) => assert.ok(Math.abs(a-b) < 1e-6, "expected " + a + " near " + b);
+
+test("the last frame before a loop wrap stays on its final count", () => {
+  assert.equal(visibleCount(grid, 1.23, 1, undefined), 3);
+  assert.equal(visibleCount(grid, 1.23, 1, 1.24), 2);
+  assert.equal(visibleCount(grid, 1.24, .5, 1.24), 2.5);
+  assert.equal(visibleCount(grid, 1.48, .5, 1.495), 3);
+  assert.equal(visibleCount(grid, 1.48, .5, 1.51), 3.5);
+});
 
 test("arbitrary second edges survive a grid correction across a pickup and tempo change", () => {
   for (const [a,b] of [[0,.14],[.71,1.29],[1.25,2.91]]) {

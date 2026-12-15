@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { castOf, readDancer } from "../lib/performers";
+import { seekFrame } from "../lib/video";
 import { edges, fromSeconds, shiftedLoop, strideTo } from "../lib/transport";
 import { type Detections } from "../lib/flow";
 import { defaultPersonIndex, sourceAspect, type MotionResult } from "../lib/motion";
@@ -227,13 +228,17 @@ function useLesson(
   const canMesh = selected >= 0 && !!glbUrls[selected];
   useEffect(() => {
     if (!multi || offered.current) return;
-    offered.current = true;
     const stored = readDancer(lessonId);
+    // The result can arrive before detections. It lists only 3D leads,
+    // so a saved video-only dancer may not be present yet.
+    if (stored !== null && !cast.ids.includes(stored) && !detections) return;
+    offered.current = true;
     if (stored !== null && cast.ids.includes(stored)) setChoice(stored);
     else if (cast.routines.length > 1 && (!video || video.paused)) setPickerOpen(true);
-  }, [multi, cast, lessonId, video]);
+  }, [multi, cast, lessonId, video, detections]);
   const chooseDancer = useCallback((id: number) => {
     if (!cast.ids.includes(id)) return;
+    offered.current = true;
     setChoice(id);
     setPickerOpen(false);
     track("dancer_picked", { persons: cast.ids.length, index: cast.ids.indexOf(id) }, lessonId);
@@ -383,7 +388,7 @@ function useLesson(
     (t: number) => {
       if (!video || !Number.isFinite(t)) return;
       const value = Math.min(Math.max(t, 0), endS);
-      video.currentTime = value;
+      seekFrame(video, value);
       timeRef.current = value;
     },
     [video, endS],

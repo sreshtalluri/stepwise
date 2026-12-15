@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "stepwise-studio",
-  "main": ".open-next/worker.js",
+  "main": "worker.mjs",
   "compatibility_date": "2026-09-23",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
@@ -11,7 +11,8 @@
   },
   "assets": {
     "directory": ".open-next/assets",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    "run_worker_first": ["/sample/side-to-side.mp4"]
   },
   "observability": { "enabled": false }
 }

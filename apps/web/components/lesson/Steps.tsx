@@ -66,9 +66,11 @@ export function Steps({ l, p, edit, close }: Props) {
         const done = learned.has(stepKey(s));
         const selected = index === i;
         return <div key={stepKey(s)} role="listitem" className="st-step" data-current={selected} data-done={done}>
-          <button className="st-step-play" aria-current={selected ? "step" : undefined} onClick={() => play(i)}
-            aria-label={"Practice step " + (i + 1) + ", " + s.title + ", " + stepRange(l.structure.grid, s)}>
-            <span className="st-num" title={done ? "Learned" : undefined}>{done ? <Check size={17}/> : i + 1}</span>
+          <button className="st-step-play" aria-current={selected ? "step" : undefined} onClick={() => play(i)}>
+            <span className="st-num" title={done ? "Learned" : undefined}>
+              <span className="sr-only">Practice step {done ? (i + 1) + ", learned " : ""}</span>
+              {done ? <Check size={17}/> : i + 1}
+            </span>
             <span><b>{s.title}</b><small>{stepRange(l.structure.grid, s)} <span>·</span> {clock(s.start)}</small></span>
             {active === i && <Repeat2 size={17}/>}
           </button>

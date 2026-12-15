@@ -8,7 +8,7 @@ import { useCount } from "./hooks";
 
 export function Counts({ l }: { l: Lesson }) {
   const { grid } = l.structure;
-  const c = useCount(l.timeRef, grid, l.showAnds ? 0.5 : 1);
+  const c = useCount(l.timeRef, grid, l.showAnds ? 0.5 : 1, l.loopTimes?.[1]);
   const now = Math.min(Math.floor(c), grid.countTotal);
   const first = eightStartCount(Math.max(1, now));
   const drag = useRef<{ at: number; to: number; x: number; moved: boolean } | null>(null);
@@ -59,7 +59,7 @@ export function Counts({ l }: { l: Lesson }) {
 
 export function LargeCount({ l }: { l: Lesson }) {
   const { grid } = l.structure;
-  const c = useCount(l.timeRef, grid, l.showAnds ? .5 : 1);
+  const c = useCount(l.timeRef, grid, l.showAnds ? .5 : 1, l.loopTimes?.[1]);
   if (c < 1 || c > grid.countTotal + .5 || timeOfCount(grid, Math.floor(c)) < -0.02) return null;
   return <span className="st-big-count">{c % 1 === 0 ? countLabel(c) : "&"}</span>;
 }

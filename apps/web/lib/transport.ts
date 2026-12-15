@@ -5,6 +5,13 @@ import { stepLoop } from "./lessonEngine";
  * includes its last beat. A fractional span may be shorter than one beat. */
 export const MIN_LOOP_S = 0.12;
 
+/** A paused seek can land just short of its beat. Allow one frame of
+ * tolerance without ever lighting the first beat outside an active loop. */
+export function visibleCount(grid: CountGrid, t: number, step: number, end: number | undefined) {
+  const time = Math.min(t + .04, end === undefined ? Infinity : end - .00001);
+  return Math.floor(countAtTime(grid, time) / step) * step;
+}
+
 export function edges(grid: CountGrid, loop: LoopSpan | null, endS: number): [number, number] | null {
   if (!loop) return null;
   const [a, b] = loopTimesS(grid, loop);

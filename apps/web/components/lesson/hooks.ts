@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Rect } from "../../lib/motion";
 import { stillCrop } from "../../lib/dancers";
-import { countAtTime, type CountGrid } from "../../../../packages/navigation/src/core";
+import { frameSource } from "../../lib/video";
+import type { CountGrid } from "../../../../packages/navigation/src/core";
+import { visibleCount } from "../../lib/transport";
 import { clicksAhead, type ClickMode } from "../../lib/metronome";
 import { audioContext, clockEvents, clockRef, syncStats } from "./audioClock";
 
@@ -193,8 +195,8 @@ export function useVideoClock(
  * numerals must turn over on the beat, not on a 10 Hz display tick. +40 ms because a
  * seek to a count boundary lands a hair early on some decoders.
  */
-export function useCount(timeRef: React.RefObject<number>, grid: CountGrid, step = 1): number {
-  const at = () => Math.floor(countAtTime(grid, timeRef.current + 0.04) / step) * step;
+export function useCount(timeRef: React.RefObject<number>, grid: CountGrid, step: number, end?: number): number {
+  const at = () => visibleCount(grid, timeRef.current, step, end);
   const [count, setCount] = useState(at);
   useEffect(() => {
     let h = 0;
@@ -206,7 +208,7 @@ export function useCount(timeRef: React.RefObject<number>, grid: CountGrid, step
     h = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `at` is over these
-  }, [timeRef, grid, step]);
+  }, [timeRef, grid, step, end]);
   return count;
 }
 
@@ -444,7 +446,7 @@ export function useFrameGrabs(
     v.muted = true;
     v.playsInline = true;
     v.preload = "auto";
-    v.src = videoUrl;
+    v.src = frameSource(videoUrl);
     const set = (i: number, url: string | null) => setUrls((prev) => prev.map((u, k) => (k === i ? url : u)));
     const failAll = () => setUrls((prev) => prev.map((u) => (u === undefined ? null : u)));
     const waitFor = (ev: string, ms: number) =>
@@ -457,11 +459,14 @@ export function useFrameGrabs(
       if (v.readyState < 2 && !(await waitFor("loadeddata", 15000))) return void (cancelled || failAll());
       for (let i = 0; i < requests.length && !cancelled; i++) {
         const { t, box } = requests[i];
-        const seeked = waitFor("seeked", 6000);
-        v.currentTime = Math.max(0.001, t);
-        if (!(await seeked) || cancelled || v.readyState < 2) {
-          if (!cancelled) set(i, null);
-          continue;
+        const target = Math.max(0.001, t);
+        if (v.seeking || Math.abs(v.currentTime - target) > .001) {
+          const seeked = waitFor("seeked", 6000);
+          v.currentTime = target;
+          if (!(await seeked) || cancelled || v.readyState < 2) {
+            if (!cancelled) set(i, null);
+            continue;
+          }
         }
         const vw = v.videoWidth, vh = v.videoHeight;
         if (!vw || !vh) {

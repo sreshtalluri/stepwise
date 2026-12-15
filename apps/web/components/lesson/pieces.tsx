@@ -6,6 +6,9 @@ import { cropRegions, sampleIndexAt, steadyCropAt, steadyCropTrack, viewLabel,
   STEADY_CROP_SIGMA_REDUCED_S, STEADY_CROP_SIGMA_S, type CropRegion, type ViewId } from "../../lib/motion";
 import { footContact, type FootContact } from "../../lib/footContact";
 import { lesson as copy } from "../../lib/copy";
+import { SAMPLE_ID } from "../../lib/lessons";
+import { frameSource } from "../../lib/video";
+import { useFocus } from "./useFocus";
 import { prefersReducedMotion } from "../../lib/reveal";
 import { CHECK_BEATS, CHECK_GAP_MS, soundTimingFrom, SYNC_MAX_MS, SYNC_MIN_MS } from "../../lib/metronome";
 import { unlockAudio } from "./hooks";
@@ -88,43 +91,50 @@ export function MainStage({
   children,
   className = "",
   view,
+  focus,
   hidden = false,
 }: {
   l: Lesson;
   children?: React.ReactNode;
   className?: string;
   view: "overlay" | "video";
+  focus: boolean;
   hidden?: boolean;
 }) {
   const { mirrored } = l;
+  const media = useFocus(l, focus && !hidden);
   const tag = view === "overlay" ? copy.views.overlay : copy.views.video;
   return (
     <div className={`ls-stage ${hidden ? "ls-offstage" : ""} ${className}`} data-view={view} aria-hidden={hidden || undefined}>
-      <video
-        ref={l.setVideo}
-        className="ls-video"
-        style={mirrored ? { transform: "scaleX(-1)" } : undefined}
-        aria-label={l.title}
-        onLoadedData={() => l.setError("")}
-        onError={() => l.setError("Video unavailable. Check the connection or choose a compatible file.")}
-        // CORS like the thumbnail and the dancer stills (captureThumb, useFrameGrabs) on
-        // the same URL. R2 sends ACAO only to a request with an Origin, with no Vary and
-        // a year's max-age, so a plain request first cached a copy without it, and the
-        // canvas grab in the same second failed: job_345's black My lessons card.
-        crossOrigin="anonymous"
-        src={l.videoUrl}
-        muted={l.replacement || undefined}
-        playsInline
-        preload="auto"
-        onPlay={() => l.setPlaying(true)}
-        onPause={() => l.setPlaying(false)}
-      />
-      {view === "overlay" && l.doc && l.canMesh && (
-        // Mirrored by CSS with the video, never on the mesh, so the two flip together.
-        <div className="ls-overlay" style={mirrored ? { transform: "scaleX(-1)" } : undefined}>
-          <Stage recover={l.recoverVideo} doc={l.doc} selectedIndex={l.selected} view="overlay" mirrored={false} timeRef={l.meshTimeRef} glbUrls={l.glbUrls} onAbsent={l.setAbsent} showEveryone={l.showEveryone} overlay />
-        </div>
-      )}
+      <div ref={media} className="st-media" data-focus={focus}>
+        <video
+          ref={l.setVideo}
+          className="ls-video"
+          style={mirrored ? { transform: "scaleX(-1)" } : undefined}
+          aria-label={l.title}
+          onLoadedData={() => l.setError("")}
+          onError={() => l.setError("Video unavailable. Check the connection or choose a compatible file.")}
+          // CORS like the thumbnail and the dancer stills (captureThumb, useFrameGrabs) on
+          // the same URL. R2 sends ACAO only to a request with an Origin, with no Vary and
+          // a year's max-age, so a plain request first cached a copy without it, and the
+          // canvas grab in the same second failed: job_345's black My lessons card.
+          crossOrigin="anonymous"
+          src={frameSource(l.videoUrl)}
+          poster={l.lessonId === SAMPLE_ID ? "/sample/side-to-side.webp" : undefined}
+          muted={l.replacement || undefined}
+          playsInline
+          preload="auto"
+          onPlay={() => l.setPlaying(true)}
+          onPause={() => l.setPlaying(false)}
+        />
+        {view === "overlay" && l.doc && l.canMesh && (
+          // Mirrored by CSS with the video, never on the mesh, so the two flip together.
+          <div className="ls-overlay" style={mirrored ? { transform: "scaleX(-1)" } : undefined}>
+            <Stage recover={l.recoverVideo} doc={l.doc} selectedIndex={l.selected} view="overlay" mirrored={false} timeRef={l.meshTimeRef} glbUrls={l.glbUrls} onAbsent={l.setAbsent} showEveryone={l.showEveryone} overlay />
+          </div>
+        )}
+        {children}
+      </div>
       <span className="ls-tag ls-corner">
         {tag}
         {mirrored && ` · ${copy.views.mirrored}`}
@@ -133,7 +143,6 @@ export function MainStage({
       <p className="sr-only" aria-live="polite">
         {l.absent.join(", ")}
       </p>
-      {children}
     </div>
   );
 }

@@ -11,7 +11,7 @@ import { marketing, upload as copy } from "../../lib/copy";
 import { setLocalInput } from "../../lib/localLesson";
 import { MAX_AUDIO_BYTES, MAX_DIRECT_BYTES, MAX_SECONDS, submitFile, submitLink } from "../../lib/submit";
 import { clock } from "../../lib/transport";
-import { probeVideo, type VideoInfo } from "../../lib/video";
+import { frameSource, probeVideo, seekFrame, type VideoInfo } from "../../lib/video";
 import "./import.css";
 
 function useUrl(file: File | null) {
@@ -82,7 +82,7 @@ function Preview({ src, song, offset, duration }: { src: string; song: string; o
     void video.play().catch(() => setIssue(true));
   }
   return <div className="im-preview">
-    <video src={src} muted={!!song} ref={clip} playsInline preload="metadata" aria-label="Selected clip"
+    <video src={frameSource(src)} muted={!!song} ref={clip} playsInline preload="metadata" aria-label="Selected clip"
       onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
       onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}/>
     {song && <audio ref={track} src={song} preload="metadata"/>}
@@ -91,7 +91,7 @@ function Preview({ src, song, offset, duration }: { src: string; song: string; o
         {playing ? <Pause size={17} fill="currentColor"/> : <Play size={17} fill="currentColor"/>}
       </button>
       <input type="range" aria-label="Preview position" min={0} max={duration} value={time} step={.01}
-        onChange={(e) => { if (clip.current) clip.current.currentTime = e.target.valueAsNumber; setTime(e.target.valueAsNumber); }}/>
+        onChange={(e) => { if (clip.current) seekFrame(clip.current, e.target.valueAsNumber); setTime(e.target.valueAsNumber); }}/>
       <span>{clock(time)} / {clock(duration)}</span>
     </div>
     {issue && <p role="alert">This browser couldn’t preview the soundtrack.</p>}

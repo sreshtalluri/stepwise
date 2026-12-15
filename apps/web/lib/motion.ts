@@ -1027,9 +1027,14 @@ export function containFit(aspect: number, elW: number, elH: number): { x: numbe
  * magnified past filling the panel's: past ~2.5x a 1080-wide phone clip is visibly
  * upscaled, and a blurry crop implies detail the source never had.
  */
-export function cropTransform(body: Rect | null, fit: { x: number; y: number } = { x: 1, y: 1 }): CropWindow {
+export function cropTransform(body: Rect | null, fit: { x: number; y: number } = { x: 1, y: 1 },
+                              framing: "body" | "contain" = "body"): CropWindow {
   if (!body || body.height <= 0) return NO_CROP;
-  const zoom = Math.min(Math.max(CROP_TARGET_HEIGHT / (fit.y * body.height), 1), MAX_CROP_ZOOM / fit.y);
+  // A focus window already includes headroom and reaching arms.
+  const target = framing === "contain"
+    ? Math.min(1 / (fit.x * body.width), 1 / (fit.y * body.height), 4)
+    : CROP_TARGET_HEIGHT / (fit.y * body.height);
+  const zoom = Math.min(Math.max(target, 1), MAX_CROP_ZOOM / fit.y);
   // `translate(t) scale(zoom)` about the element centre puts frame point p at element
   // fraction 0.5 + zoom * k * (p - 0.5) + t. Aim the dancer's centre at 0.5, then clamp:
   // |t| <= |zoom * k - 1| / 2 is rule 2 for both the wider and the narrower case.

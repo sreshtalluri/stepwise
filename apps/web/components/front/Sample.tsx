@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, FlipVertical2, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { LESSONS, SAMPLE_ID } from "../../lib/lessons";
+import { frameSource, seekFrame } from "../../lib/video";
 
 const COUNT = .6;
 const beats = Array.from({length: 8}, (_, i) => i);
@@ -64,14 +65,14 @@ export default function Sample() {
     setCount(i);
     setStarted(true);
     // Safari may not have loaded metadata before this tap.
-    if (v.readyState === 0) v.load();
-    v.currentTime = target + .001;
+    if (v.readyState === 0) { v.preload = "auto"; v.load(); }
+    seekFrame(v, target + .001);
   }
   const label = playing ? "Pause sample" : "Play sample";
   return <section className="home-example" aria-label="Try a sample">
     <div className="ex-stage">
       <button className="ex-screen" aria-label={label} onClick={play}>
-        <video src="/sample/side-to-side.mp4" poster="/sample/side-to-side.webp" preload="none"
+        <video src={frameSource("/sample/side-to-side.mp4")} poster="/sample/side-to-side.webp" preload="none"
           playsInline loop ref={video} data-flip={mirror} muted={muted}
           onPlay={() => { setPlaying(true); setStarted(true); }} onPause={() => setPlaying(false)}/>
         {!started && <span className="ex-try"><Play size={15} fill="currentColor"/>Play sample</span>}
@@ -89,7 +90,7 @@ export default function Sample() {
         </button>
         {beats.map((i) => <button aria-label={"Preview count " + (i+1)} key={i} onClick={() => seek(i)}
           aria-current={i===count ? "step" : undefined}><span>{i+1}</span></button>)}
-        <button aria-label="Half speed" aria-pressed={slow} title="Half speed"
+        <button aria-label={"Half speed, currently " + (slow ? "½×" : "1×")} aria-pressed={slow} title="Half speed"
           onClick={() => {
             if (video.current) video.current.playbackRate = slow ? 1 : .5;
             setSlow(!slow);

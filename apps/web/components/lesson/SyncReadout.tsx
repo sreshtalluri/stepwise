@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { syncStats } from "./audioClock";
+import { clockRef, syncStats } from "./audioClock";
 
 /**
  * `?sync=1` on a lesson: what the audio clock is measuring on THIS device, to read
@@ -22,12 +22,16 @@ export default function SyncReadout() {
     const n = (v: number) => (Number.isFinite(v) ? String(v) : "-");
     const read = () => {
       const s = syncStats;
+      const clock = clockRef.current;
+      const video = document.querySelector<HTMLVideoElement>("video.ls-video");
+      const loop = clock?.loop?.map((x) => x.toFixed(2)).join("–");
       setText(
         [
           `clock ${s.engaged ? "audio" : "video"} · ${s.webkit ? "webkit" : "other"} · ${s.rate}x`,
           `audio ${s.stage}${s.source ? ` (${s.source})` : ""} · ctx ${s.ctx}${s.shiftMs ? ` · shift ${s.shiftMs} ms` : ""}`,
           `picture ${n(s.pictureMs)} ms · landed ${n(s.landedMs)} ms`,
           `seek ${n(s.seekMs)} ms · wraps ${s.wraps}`,
+          `video ${video?.currentTime.toFixed(2) ?? "-"} · loop ${loop ?? "-"} · ${video?.seeking ? "seeking" : "ready " + (video?.readyState ?? "-")}`,
           `nudge ${s.offsetMs} ms · out ${n(s.outputLatencyMs)} · base ${n(s.baseLatencyMs)} · ts ${s.outputTimestamp ? "yes" : "no"} · added ${s.addedMs}`,
           `mesh lead ${n(s.meshLeadMs)} ms · frames late ${s.frameLateMs} ms`,
         ].join("\n"),

@@ -9,9 +9,10 @@
     "start": "next start",
     "test": "node --import tsx --test lib/*.test.ts test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "cf:build": "npm run assets && STEPWISE_CF_BUILD=1 next build && node scripts/flatten-standalone.mjs && opennextjs-cloudflare build --skipNextBuild",
+    "cf:build": "npm run assets && STEPWISE_CF_BUILD=1 next build && node scripts/flatten-standalone.mjs && opennextjs-cloudflare build --skipNextBuild && node scripts/worker-assets.mjs",
     "cf:preview": "npm run cf:build && opennextjs-cloudflare preview",
-    "cf:deploy": "npm run cf:build && opennextjs-cloudflare deploy"
+    "cf:deploy": "npm run cf:build && opennextjs-cloudflare deploy",
+    "test:browser": "node --test test/studio.browser.mjs"
   },
   "dependencies": {
     "@react-three/drei": "10.7.8",
@@ -24,11 +25,13 @@
     "three": "0.186.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@opennextjs/cloudflare": "^1.20.6",
     "@types/node": "^26.5.1",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@types/three": "0.186.0",
+    "playwright": "1.66.0",
     "tsx": "^4.19.4",
     "typescript": "^5.7.3",
     "wrangler": "^4.135.0"

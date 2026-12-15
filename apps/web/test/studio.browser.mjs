@@ -1,0 +1,412 @@
+/**
+ * Run against a local preview or STUDIO_URL. Only the original sample and an
+ * in-memory song are used. No invite, private clip, or processing job is needed.
+ */
+import { test, describe, before, after, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { chromium, devices, firefox, webkit } from "playwright";
+import AxeBuilder from "@axe-core/playwright";
+
+const origin = process.env.STUDIO_URL || "http://127.0.0.1:3036";
+const sample = "/lesson/side-to-side";
+const mp4 = fileURLToPath(new URL("../public/sample/side-to-side.mp4", import.meta.url));
+
+function button(scope, name) {
+  return scope.getByRole("button", { name, exact: typeof name === "string" }).first();
+}
+
+async function ready(page, time) {
+  await page.waitForFunction((t) => {
+    const v = document.querySelector("video.ls-video");
+    return v?.readyState >= 2 && !v.seeking &&
+      (t === null || (v.paused && Math.abs(v.currentTime - t) < .04));
+  }, time ?? null);
+}
+
+async function layout(page, inLesson = false) {
+  // Wait for both CSS layout and the useMedia subscription after rotation.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const issues = await page.evaluate((lesson) => {
+    const errors = [];
+    if (document.documentElement.scrollWidth > innerWidth + 1) errors.push("horizontal overflow");
+    if (lesson) {
+      if (document.documentElement.scrollHeight > innerHeight + 1) errors.push("vertical overflow");
+      for (const sel of [".st-play", ".st-counts", ".st-speed-key", ".st-loop-key", ".st-camera"]) {
+        const r = document.querySelector(sel).getBoundingClientRect();
+        if (!r.height || r.top < -1 || r.left < -1 || r.bottom > innerHeight + 1 || r.right > innerWidth + 1) errors.push(sel);
+      }
+    }
+    return errors;
+  }, inLesson);
+  assert.deepEqual(issues, [], JSON.stringify(page.viewportSize()));
+}
+
+// The WebGL canvas can exist and still be empty. Inspect a composited frame of
+// the original sample's teal figure and verify that its head and feet fit.
+async function checkMesh(page) {
+  const pane = page.locator(".ls-model").first();
+  await pane.locator("canvas").waitFor();
+  await page.locator(".ls-wait").first().waitFor({ state: "hidden" });
+  const frame = async () => page.evaluate(async (png) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(png), c => c.charCodeAt(0))], { type: "image/png" }));
+    const canvas = document.createElement("canvas");
+    const w = canvas.width = bitmap.width, h = canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    context.drawImage(bitmap, 0, 0);
+    const pixels = context.getImageData(0, 0, w, h).data;
+    let min = h, max = 0, n = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i+1] - pixels[i] < 24 || pixels[i+2] - pixels[i] < 23) continue;
+      const y = Math.floor(i / 4 / w);
+      min = Math.min(min, y);
+      max = Math.max(max, y);
+      n++;
+    }
+    return { top: min / h, bottom: max / h, fraction: n / (w*h) };
+  }, (await pane.screenshot()).toString("base64"));
+  for (let i = 0; ; i++) {
+    const m = await frame();
+    if (m.fraction > .01 && m.top > 0 && m.bottom < .998 && m.bottom - m.top > .52) break;
+    assert.ok(i < 6, "Unexpected framing " + JSON.stringify(m));
+    await page.waitForTimeout(200);
+  }
+}
+
+// Short, regular attacks at 120 BPM. The sample video itself is 100 BPM.
+function clickTrack() {
+  const hz = 22050, n = hz * 15;
+  const wav = Buffer.alloc(44 + n * 2);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(hz, 24);
+  wav.writeUInt32LE(hz * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) {
+    const t = i / hz % .5;
+    wav.writeInt16LE(24000 * Math.sin(2 * Math.PI * 440 * t) * Math.exp(-45 * t), 44 + i * 2);
+  }
+  return { name: "practice.wav", mimeType: "audio/wav", buffer: wav };
+}
+
+// YouTube determines the available rates and can refuse embedding per video.
+// Simulate the public player API so regression tests work without third-party media.
+function installPlayer() {
+  window.YT = {
+    Player: class {
+      time = 0;
+      state = 2;
+      seeks = 0;
+      constructor(frame, { events }) {
+        this.events = events;
+        window.player = this;
+        queueMicrotask(() => events.onReady({ target: this }));
+      }
+      getCurrentTime() { return this.time; }
+      getPlayerState() { return this.state; }
+      getDuration() { return 30; }
+      getAvailablePlaybackRates() { return [.5, 1, 1.25]; }
+      setPlaybackRate(data) { this.events.onPlaybackRateChange({ data }); }
+      playVideo() { this.state = 1; }
+      pauseVideo() { this.state = 2; }
+      seekTo(t) { this.time = t; this.seeks++; }
+      destroy() {}
+    },
+  };
+}
+
+const profiles = {
+  desktop: [chromium, { viewport: { width: 1366, height: 768 } }],
+  phone: [webkit, { viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true }],
+  android: [chromium, devices["Pixel 7"]],
+  firefox: [firefox, { viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" }],
+};
+for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(",")) {
+  assert.ok(Object.hasOwn(profiles, profile), "Unknown STUDIO_PROFILES entry " + profile);
+  const [engine, options] = profiles[profile];
+  const mobile = !!options.isMobile;
+  describe(engine.name() + (mobile ? " touch" : " desktop"), () => {
+    let browser, context, page, errors;
+    const press = (name) => button(page, name)[mobile ? "tap" : "click"]();
+    const visit = (path) => page.goto(path, { waitUntil: "load" });
+    const dialog = () => page.locator("dialog[open]");
+    before(async () => {
+      browser = await engine.launch(engine === chromium ? { args: ["--enable-unsafe-swiftshader"] } : {});
+    });
+    beforeEach(async () => {
+      errors = [];
+      context = await browser.newContext({ baseURL: origin, ...options });
+      page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      page.setDefaultNavigationTimeout(45000);
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.route("**/api/**", async (route) => {
+        const request = route.request();
+        if (["GET", "HEAD"].includes(request.method())) return route.continue();
+        errors.push("Unexpected " + request.method() + " " + new URL(request.url()).pathname);
+        await route.abort();
+      });
+    });
+    afterEach(async () => {
+      await context?.close();
+      assert.deepEqual(errors, []);
+    });
+    after(async () => browser?.close());
+
+    test("home sample, paused seek before first play, lesson and keyboard", async () => {
+      await visit("/");
+      await press("Preview count 4");
+      await page.waitForFunction(() => {
+        const v = document.querySelector(".home-example video");
+        return v?.readyState >= 2 && Math.abs(v.currentTime - 1.8) < .04;
+      });
+      await press(/^Half speed/);
+      await press("Play sample");
+      await page.waitForFunction(() => {
+        const v = document.querySelector(".home-example video");
+        return v.playbackRate === .5 && v.currentTime > 2;
+      });
+      await press("Pause sample");
+      await page.getByRole("link", { name: /Try the lesson/ }).first().click();
+      await ready(page);
+      await layout(page, true);
+      await press("Next beat");
+      await ready(page, .6);
+      await page.keyboard.press("Shift+ArrowRight");
+      await ready(page, .9);
+      await page.keyboard.press("ArrowLeft");
+      await ready(page, .6);
+      await press(/^Counts and timing/);
+      await press("1 and 5");
+      assert.equal(await button(page, "Reset counts").isEnabled(), true);
+      await press("Done");
+      await page.reload();
+      await ready(page);
+      await press(/^Counts and timing/);
+      await press("Reset counts");
+      assert.equal(await button(page, "Reset counts").isEnabled(), false);
+      await press("Done");
+    });
+
+    test("repeated audio-clock wraps, live speed and range changes", async () => {
+      await visit(sample + "?sync=1");
+      await ready(page);
+      await press("Next beat");
+      await ready(page, .6);
+      await press(/^Playback speed/);
+      await press("0.5×");
+      await press(/^Loop a section/);
+      await press("2");
+      await press("Play loop");
+      await page.waitForFunction(() => document.querySelector("pre")?.textContent.includes("clock audio"));
+      const slider = (name) => page.getByRole("slider", { name });
+      const edge = async (name) => Number(await slider(name).getAttribute("aria-valuenow"));
+      const span = async () => (await edge("Loop end")) - (await edge("Loop start"));
+      assert.ok(Math.abs(await span() - 1.2) < .01);
+      const laps = async (n) => page.waitForFunction((min) =>
+        Number(document.querySelector("pre")?.textContent.match(/wraps (\d+)/)?.[1]) >= min, n);
+      await page.evaluate(() => {
+        window.escaped = false;
+        new MutationObserver(() => {
+          if (document.querySelector('[aria-current="true"][data-count][data-loop="false"]')) window.escaped = true;
+        }).observe(document.querySelector(".st-counts"), { attributes: true, subtree: true });
+      });
+      await laps(2);
+      assert.equal(await page.evaluate(() => window.escaped), false);
+      await press(/^Playback speed/);
+      await press("1.25×");
+      await press(/^Loop a section/);
+      await press("1");
+      await press("Close");
+      await laps(6);
+      assert.ok(Math.abs(await span() - .6) < .01);
+      await press("Pause");
+      const t = await page.locator(".ls-video").evaluate((v) => v.currentTime);
+      assert.ok(t >= (await edge("Loop start")) - .05 && t < (await edge("Loop end")) + .05);
+      await press(/^Loop a section/);
+      await button(dialog(), "Clear loop").click();
+      assert.equal(await page.locator("main").getAttribute("data-loop"), "false");
+    });
+    test("grouped roles, focus and a saved video-only dancer when models arrive first", async () => {
+      // Exercise the UI and network ordering with generated motion. The CV
+      // grouping itself is tested against tracks in the pipeline suite.
+      const doc = JSON.parse(readFileSync(mp4.replace(/mp4$/, "json"), "utf8"));
+      doc.persons.push({ ...doc.persons[0], track_id: 4, person_id: "second" });
+      const times = doc.sample_times_s.filter((_, i) => i % 2 === 0);
+      const dancers = [1, 2, 4].map((id, i) => ({
+        id, points: times.map(t => Array.from({ length: 17 }, (_, j) =>
+          [.2 + .3*i + .04*Math.sin(j+t), .2 + .024*j])),
+      }));
+      let delayed = false;
+      await page.route("**/api/jobs/job_studio_qa/**", async (route) => {
+        const key = new URL(route.request().url()).pathname.split("/").pop();
+        if (key === "result") return route.fulfill({ json: doc });
+        if (key === "video") return route.continue({ url: new URL("/sample/side-to-side.mp4", origin).href });
+        if (key === "detections") {
+          if (delayed) await new Promise(resolve => setTimeout(resolve, 650));
+          return route.fulfill({ json: { fps: 15, width: 768, height: 960, times, dancers,
+            routines: [{ lead: 1, members: [1, 2] }, { lead: 4, members: [4] }] } });
+        }
+        return route.fulfill({ status: 404 });
+      });
+      await visit("/lesson/job_studio_qa");
+      await ready(page);
+      await dialog().getByText("Dancer 3", { exact: true }).waitFor();
+      assert.equal(await dialog().locator("section").count(), 2);
+      await dialog().locator(".st-person").nth(1).click();
+      assert.equal(await button(page, "Back").count(), 0);
+      await press("Focus on dancer 2");
+      await page.waitForFunction(() => getComputedStyle(document.querySelector(".st-media")).transform !== "none");
+      await press("Mirror");
+      await press("Choose a dancer");
+      await dialog().locator(".st-person").nth(2).click();
+      await press("Full frame");
+      await button(page, "Focus on dancer 3").waitFor();
+      await button(page, "Back").waitFor();
+      await press("Choose a dancer");
+      await dialog().locator(".st-person").nth(1).click();
+      delayed = true;
+      await page.reload();
+      await ready(page);
+      await button(page, "Focus on dancer 2").waitFor();
+      assert.equal(await dialog().count(), 0);
+      assert.equal(await button(page, "Back").count(), 0);
+    });
+
+    test("learn, join, edit and resume a step", async () => {
+      await visit(sample);
+      await ready(page);
+      const steps = async () => {
+        if (mobile) await press(/^Step by step/);
+        return mobile ? dialog() : page.locator(".st-side");
+      };
+      await (await steps()).locator(".st-step-play").nth(1).click();
+      await button(page, "Pause").waitFor();
+      await press("Got it");
+      await press("Pause");
+      const list = await steps();
+      assert.equal(await list.locator('[data-done="true"]').count(), 1);
+      await press("Join previous");
+      await button(page, "Pause").waitFor();
+      await press("Pause");
+      await steps();
+      await press("Edit step 3");
+      await page.locator("#st-name").fill("My arm swing");
+      await press("Save");
+      await (await steps()).getByText("My arm swing", { exact: true }).first().waitFor();
+      await page.reload();
+      await ready(page);
+      await (await steps()).getByText("My arm swing", { exact: true }).first().waitFor();
+      assert.equal(await list.locator('[data-done="true"]').count(), 1);
+    });
+
+    test("mirror, 3D back view and rotation into narrow heights", async () => {
+      await visit(sample);
+      await ready(page);
+      await press("Mirror");
+      assert.equal(await button(page, "Mirror").getAttribute("aria-pressed"), "true");
+      await press("Back");
+      await checkMesh(page);
+      await press("Next beat");
+      await ready(page, .6);
+      await page.setViewportSize(mobile ? { width: 844, height: 390 } : { width: 768, height: 1024 });
+      await layout(page, true);
+      await checkMesh(page);
+      await press("Video");
+      await ready(page, .6);
+      for (const [width, height] of [[320, 568], [667, 320], [820, 1180], [1024, 768], [1920, 1080]]) {
+        await page.setViewportSize({ width, height });
+        await layout(page, true);
+      }
+    });
+
+    for (const song of [false, true]) test("local practice with " + (song ? "a replacement song" : "the original track"), async () => {
+      await visit("/upload");
+      await page.getByLabel("Choose video file", { exact: true }).first().setInputFiles(mp4);
+      if (song) {
+        await press("Add a song");
+        await page.getByLabel("Choose music file", { exact: true }).first().setInputFiles(clickTrack());
+        await page.locator(".im-song input[type=number]").fill("0.3");
+      }
+      await press("Play preview");
+      await page.waitForFunction(() => document.querySelector(".im-preview video")?.currentTime > .5);
+      if (song) {
+        assert.equal(await page.locator(".im-preview video").evaluate((v) => v.muted), true);
+        await page.waitForFunction(() => document.querySelector(".im-preview audio")?.currentTime > .1);
+      }
+      await press("Pause preview");
+      await press("Practice on this device");
+      await ready(page);
+      await page.waitForFunction(() => !document.querySelector(".st-job")?.textContent.includes("Listening"));
+      await press("Play");
+      await page.waitForFunction(() => {
+        const v = document.querySelector("video.ls-video");
+        return v.currentTime > .8 && v.muted;
+      });
+      await press("Pause");
+      await press(/^Counts and timing/);
+      const bpm = parseFloat(await page.locator(".st-timing .st-split>span").first().innerText());
+      assert.ok(Math.abs(bpm - (song ? 120 : 100)) < 1, "detected " + bpm + " BPM");
+      await press("Done");
+      assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("practice.wav")), false);
+    });
+
+    test("Shorts embed, supported speeds, tap tempo, repeat and file fallback", async () => {
+      await page.addInitScript(installPlayer);
+      await page.route("https://www.youtube-nocookie.com/**", r => r.fulfill({ contentType: "text/html", body: "<html></html>" }));
+      await visit("/upload");
+      await page.getByPlaceholder("Paste a video link").first().fill("https://www.youtube.com/shorts/M7lc1UVf-VE");
+      await press("Use video link");
+      await page.getByRole("link", { name: "Practice with YouTube" }).click();
+      await page.waitForURL("**/watch/M7lc1UVf-VE");
+      await layout(page);
+      await page.getByLabel("YouTube speed").selectOption("0.5");
+      await press("Play");
+      for (const t of [1, 1.6, 2.2]) {
+        await page.evaluate(t => { window.player.time = t; }, t);
+        await press(/^Tap beat/);
+      }
+      await page.getByText("100 BPM", { exact: true }).waitFor();
+      await press("Set A");
+      await page.evaluate(() => { window.player.time = 3.4; });
+      await press("Set B");
+      await page.evaluate(() => { window.player.time = 3.5; });
+      await page.waitForFunction(() => window.player.seeks >= 2 && window.player.time === 2.2);
+      await press("Clear loop");
+      await press("Next beat");
+      assert.ok(Math.abs(await page.evaluate(() => window.player.time) - 2.8) < .001);
+      await page.evaluate(() => window.player.events.onError());
+      assert.equal(await page.getByRole("alert").getByRole("link").getAttribute("href"), "/upload");
+    });
+
+    test("WCAG checks on the main pages and practice dialogs", { timeout: 120000 }, async () => {
+      async function audit(name) {
+        await layout(page);
+        const { violations } = await new AxeBuilder({ page })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+        assert.deepEqual(violations.map(v => [v.id, v.nodes[0].target]), [], name);
+      }
+      for (const path of ["/", "/lessons", "/privacy", "/upload", "/practice", sample]) {
+        await visit(path);
+        if (path === sample) await ready(page);
+        await audit(path);
+      }
+      const panels = [/^Counts and timing/, /^Loop a section/, /^Playback speed/];
+      if (mobile) panels.push(/^Step by step/);
+      for (const control of panels) {
+        await press(control);
+        await dialog().waitFor();
+        await audit(String(control));
+        await press("Close");
+      }
+    });
+  });
+}

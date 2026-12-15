@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Box, Check, Clapperboard, FlipVertical2, Hand, Layers, Rotate3D, Footprints, PersonStanding, Users } from "lucide-react";
+import { Box, Check, Clapperboard, FlipVertical2, Hand, Layers, Rotate3D, Footprints, PersonStanding, Users, Scan, ZoomOut } from "lucide-react";
 import SkeletonOverlay from "../SkeletonOverlay";
 import type { Lesson, PanelId } from "../LessonViewer";
 import { dancerBox, firstWellObserved, markerPoint, sideWord } from "../../lib/dancers";
@@ -106,7 +106,7 @@ export function Dancers({ l, close }: { l: Lesson; close: () => void }) {
       <h3>{same ? "Shared routine" : "Routine " + (i+1)}</h3>
       <div className="st-people">{r.members.map(card)}</div>
     </section>)}
-    <button className="st-soft" onClick={close}>Keep current dancer</button>
+    <button className="st-soft" onClick={() => { if (l.trackId != null) l.chooseDancer(l.trackId); close(); }}>Keep current dancer</button>
   </div>;
 }
 
@@ -149,6 +149,8 @@ export function Stage({ l, pinpoint, big, play, move, countIn }: {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 600, h: 480 });
   const [slower, setSlower] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const canFocus = l.multi && l.detections?.dancers.some((d) => d.id === l.trackId);
   const gesture = useRef<{ x: number; y: number; hold: number; slow: boolean } | null>(null);
   useEffect(() => {
     if (!ref.current) return;
@@ -196,11 +198,15 @@ export function Stage({ l, pinpoint, big, play, move, countIn }: {
         if (Math.abs(dy) > 42) move(dy < 0 ? 1 : -1);
         else if (Math.abs(dy) < 16 && Math.abs(e.clientX-g.x) < 16) play();
       }}>
-      <MainStage l={l} view={camera ?? "video"} hidden={!camera}>
+      <MainStage l={l} view={camera ?? "video"} hidden={!camera} focus={!!canFocus && focus}>
         {camera === "video" && l.trace && l.detections &&
           <SkeletonOverlay det={l.detections} video={l.video} trackId={l.trackId} mirrored={l.mirrored}/>}
         {camera && pinpoint && l.multi && <Marker l={l}/>}
       </MainStage>
+      {camera && canFocus && <button className="st-focus" onClick={() => setFocus(!focus)}
+        aria-label={focus ? "Full frame" : "Focus on dancer " + (l.cast.ids.indexOf(l.trackId!) + 1)}>
+        {focus ? <ZoomOut size={17}/> : <Scan size={17}/>}<span>{focus ? "Full frame" : "Focus"}</span>
+      </button>}
     </div>
     {l.panels.map((id, i) => id === "video" || id === "overlay" ? null :
       <div key={id} className="st-tile" style={tile(i)}>

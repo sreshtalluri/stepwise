@@ -397,7 +397,16 @@ export function useAudioClock(
     };
     // A new speed or loop: the music carries on from where it is.
     restart.current = () => {
-      if (clock.engaged) book(clock.mediaAt(ctx.currentTime + AHEAD_S));
+      if (!clock.engaged) return;
+      const next = clock.mediaAt(ctx.currentTime + AHEAD_S);
+      const lp = loopRef.current;
+      // A newly chosen range may exclude the old clock position. Don't
+      // schedule an unlooped segment while waiting for the seek event.
+      if (lp && (next >= lp[1] || next < lp[0])) {
+        start();
+      } else {
+        book(next);
+      }
     };
     // A new nudge: the music moves against the picture, so line them up afresh.
     realign.current = () => {

@@ -158,6 +158,8 @@ export default function Studio({ l }: { l: Lesson }) {
   const uncertain = l.oneUnsure || l.countsFrom === "weak" || l.countsFrom === "none";
   const countLabel = l.countsFrom === "none" ? "Set beat" : uncertain ? "Check 1" : bpm(l) + " BPM";
   const active = p.active >= 0;
+  const stepLabel = l.loop && !active ? "Custom loop" : "Step " + (p.index+1) + " of " + p.steps.length;
+  const stepDetail = l.loopTimes ? clock(l.loopTimes[0], true)+" – "+clock(l.loopTimes[1], true) : current?.title;
   const prev = () => l.stepBeat(-1);
   const next = () => l.stepBeat(1);
   return <main className="ls studio" data-big={big} data-loop={!!l.loop}>
@@ -203,9 +205,9 @@ export default function Studio({ l }: { l: Lesson }) {
     </div>
     {current && <div className="st-mini">
       <button className="st-icon" aria-label="Previous step" disabled={!p.index} onClick={() => move(-1)}><ChevronLeft size={19}/></button>
-      <button className="st-mini-title" onClick={() => open("steps")} aria-label="Step by step">
-        <ListMusic size={18}/><span><b>{l.loop && !active ? "Custom loop" : "Step " + (p.index+1) + " of " + p.steps.length}</b>
-          <small>{l.loopTimes ? clock(l.loopTimes[0], true)+" – "+clock(l.loopTimes[1], true) : current.title}</small></span>
+      <button className="st-mini-title" onClick={() => open("steps")}>
+        <span className="sr-only">Step by step, </span>
+        <ListMusic size={18}/><span><b>{stepLabel}</b><small>{stepDetail}</small></span>
       </button>
       {active ? <button className="st-action" onClick={() => p.mark(p.index,true)}><Check size={16}/>{p.index + 1 === p.steps.length ? "Finish" : "Got it"}</button>
         : <button className="st-soft" onClick={() => p.practice()} aria-label="Practice this step"><Repeat2 size={16}/>Step</button>}
@@ -213,7 +215,7 @@ export default function Studio({ l }: { l: Lesson }) {
     </div>}
     <section className="st-console" aria-label="Playback">
       <div className="st-count-row">
-        <button className="st-control st-tempo" aria-label="Counts and timing" title="Counts and timing" data-uncertain={uncertain} onClick={() => open("timing")}>
+        <button className="st-control st-tempo" aria-label={"Counts and timing, " + countLabel} title="Counts and timing" data-uncertain={uncertain} onClick={() => open("timing")}>
           <AudioLines size={18}/><span>{countLabel}</span>
         </button>
         <Counts l={l}/>
@@ -224,24 +226,24 @@ export default function Studio({ l }: { l: Lesson }) {
       <Timeline l={l}/>
       <div className="st-transport">
         <div className="st-bank">
-          <button className="st-control st-speed-key" aria-label="Playback speed" title="Playback speed" onClick={() => open("speed")}>
+          <button className="st-control st-speed-key" aria-label={"Playback speed, " + speedText(l.speed)} title="Playback speed" onClick={() => open("speed")}>
             {l.buildUp ? <Trending/> : <Gauge size={19}/>}{speedText(l.speed)}
           </button>
           <div className="st-loop-key" data-on={!!l.loop}>
-            <button className="st-control" aria-label="Loop a section" title="Loop a section" onClick={() => open("loop")}>
+            <button className="st-control" aria-label={l.loop ? "Loop a section, pass " + (l.passes+1) : "Loop a section"} title="Loop a section" onClick={() => open("loop")}>
               <Repeat2 size={19}/><span>{l.loop ? "Pass " + (l.passes+1) : "Loop"}</span>
             </button>
             {l.loop && <button aria-label="Clear loop" onClick={() => l.setLoop(null)}><X size={15}/></button>}
           </div>
         </div>
         <div className="st-center">
-          <button className="st-icon st-fine" aria-label="Back half a beat" title="Back half a beat" onClick={() => l.stepBeat(-.5)}>−½</button>
+          <button className="st-icon st-fine" aria-label="Back half a beat −½" title="Back half a beat" onClick={() => l.stepBeat(-.5)}>−½</button>
           <button className="st-icon" aria-label="Previous beat" title="Previous beat" onClick={prev}><StepBack size={23}/></button>
           <button className="st-play" aria-label={number != null ? "Cancel count-in" : l.playing ? "Pause" : "Play"} onClick={play}>
             {playing ? <Pause size={23} fill="currentColor"/> : <Play size={23} fill="currentColor"/>}
           </button>
           <button className="st-icon" aria-label="Next beat" title="Next beat" onClick={next}><StepForward size={23}/></button>
-          <button className="st-icon st-fine" aria-label="Forward half a beat" title="Forward half a beat" onClick={() => l.stepBeat(.5)}>+½</button>
+          <button className="st-icon st-fine" aria-label="Forward half a beat +½" title="Forward half a beat" onClick={() => l.stepBeat(.5)}>+½</button>
         </div>
         <div className="st-bank st-bank-right">
           <button className="st-icon st-replay" aria-label="Replay" title="Replay" onClick={() => { l.seek(l.loopTimes?.[0] ?? 0); l.play(); }}><RotateCcw size={19}/></button>

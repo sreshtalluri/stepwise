@@ -1,3 +1,5 @@
+import { frameSource } from "./video";
+
 /**
  * "My lessons": the lessons this browser has opened, kept in localStorage.
  *
@@ -165,5 +167,5 @@ export function captureThumb(id: string, videoUrl: string): void {
     },
     { once: true },
   );
-  video.src = videoUrl;
+  video.src = frameSource(videoUrl);
 }
