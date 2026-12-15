@@ -241,7 +241,7 @@ def process_clip(
     dancer_ids, hygiene = clean_tracks(raw_detections, fps, min_frames=CONFIDENT_MIN_FRAMES)
     for d in hygiene:
         print(f"  track hygiene: {d}")
-    active, _, selection = select_dancers(raw_detections, dancer_ids, fps, frame_width)
+    active, excluded, selection = select_dancers(raw_detections, dancer_ids, fps, frame_width)
     ranked = [d["track"] for d in selection if d["action"] == "main"]
     routines = group_routines(raw_detections, ranked, fps)
     confident_track_ids = {g["lead"] for g in routines[:MAX_MESHES]}
@@ -256,6 +256,7 @@ def process_clip(
             "raw_detections": raw_detections,
             "confident_track_ids": sorted(confident_track_ids),
             "active_track_ids": active,
+            "extra_track_ids": excluded,
             "routines": routines,
             "frame_width": frame_width,
             "frame_height": frame_height,

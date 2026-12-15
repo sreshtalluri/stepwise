@@ -135,6 +135,12 @@ def _today() -> dt.date:
     return dt.datetime.now(dt.timezone.utc).date()
 
 
+def _day_start() -> dt.datetime:
+    # A date bound against timestamptz uses the server's local midnight.
+    # Match the visitor hash rollover even on non-UTC Postgres servers.
+    return dt.datetime.combine(_today(), dt.time.min, tzinfo=dt.timezone.utc)
+
+
 def _salt_for(conn, day: dt.date) -> bytes:
     """Today's random salt, shared by every replica through the database.
     Any older salt is deleted on the way, so a past day's hash is unrecoverable."""
@@ -292,7 +298,7 @@ def _posthog_ok(conn) -> bool:
     counter of forwarded events is the upgrade if the two drift."""
     if not os.environ.get("POSTHOG_KEY"):
         return False
-    (n,) = conn.execute("SELECT count(*) FROM events WHERE occurred_at >= %s", (_today(),)).fetchone()
+    (n,) = conn.execute("SELECT count(*) FROM events WHERE occurred_at >= %s", (_day_start(),)).fetchone()
     if n <= posthog_daily_cap():
         return True
     if _CAPPED_ON != _today():  # once a day per container
@@ -362,7 +368,7 @@ def ingest(body: bytes, headers, client_host, defer=None) -> int:
             visitor = _visitor(conn, headers, client_host)
             (n,) = conn.execute(
                 "SELECT count(*) FROM events WHERE day_hash = %s AND occurred_at >= %s "
-                "AND name = ANY(%s)", (visitor, _today(), list(CLIENT_EVENTS))).fetchone()
+                "AND name = ANY(%s)", (visitor, _day_start(), list(CLIENT_EVENTS))).fetchone()
             room = max(0, daily_cap() - n)
             rows = [(name, lesson, visitor, json.dumps(props)) for name, props, lesson in kept[:room]]
             if rows:
@@ -384,14 +390,14 @@ def rollup(conn, dry_run: bool = False) -> dict:
     those rows. Whole days only (the cutoff is a midnight), so one day is always
     folded in a single pass and its distinct-visitor count stays exact. One
     transaction: a crash leaves both tables as they were."""
-    cutoff = "date_trunc('day', now() - interval '13 months')"
+    cutoff = "date_trunc('day', (now() AT TIME ZONE 'UTC') - interval '13 months') AT TIME ZONE 'UTC'"
     with conn.transaction():
         (n,) = conn.execute(f"SELECT count(*) FROM events WHERE occurred_at < {cutoff}").fetchone()
         if n and not dry_run:
             # detail: state:error_code for job_finished, 'deduplicated' for a dedup'd upload.
             conn.execute(
                 "INSERT INTO event_daily (day, name, detail, n, visitors, seconds) "
-                "SELECT occurred_at::date, name, CASE "
+                "SELECT (occurred_at AT TIME ZONE 'UTC')::date, name, CASE "
                 "    WHEN name = 'job_finished' THEN coalesce(props->>'state', '') || ':' || coalesce(props->>'error_code', '') "
                 "    WHEN name = 'job_created' AND (props->>'deduplicated')::boolean THEN 'deduplicated' "
                 "    ELSE '' END, "
@@ -401,7 +407,7 @@ def rollup(conn, dry_run: bool = False) -> dict:
             # A day's visitors across every event: not the sum of per-event visitors.
             conn.execute(
                 "INSERT INTO event_daily (day, name, n, visitors) "
-                "SELECT occurred_at::date, '_visitors', count(*), count(DISTINCT day_hash) "
+                "SELECT (occurred_at AT TIME ZONE 'UTC')::date, '_visitors', count(*), count(DISTINCT day_hash) "
                 f"FROM events WHERE occurred_at < {cutoff} AND name NOT IN ('dispatch', 'removal', 'fetch') "
                 "GROUP BY 1 ON CONFLICT (day, name, detail) DO NOTHING")
             conn.execute(f"DELETE FROM events WHERE occurred_at < {cutoff}")

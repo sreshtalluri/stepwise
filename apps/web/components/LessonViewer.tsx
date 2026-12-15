@@ -75,6 +75,7 @@ export interface LessonViewerProps {
   doc: MotionResult | null;
   meta?: { width: number; height: number; durationS: number; counts?: MotionResult["proposed_counts"] };
   detections?: Detections | null;
+  refreshDancer?: (id: number) => Promise<boolean>;
   status?: React.ReactNode;
   local?: boolean;
   /** Avoid decoding a full-size video when no separate song is ready. */
@@ -132,7 +133,7 @@ export default function LessonViewer(props: LessonViewerProps) {
 export type Lesson = ReturnType<typeof useLesson>;
 
 function useLesson(
-  { doc, meta, detections = null, status, local = false, nativeAudio = false, title, videoUrl, audioUrl = null, credit = null, glbUrls, lessonId, onRemoveFromMyLessons, onReportOrRemove }: LessonViewerProps,
+  { doc, meta, detections = null, status, local = false, nativeAudio = false, title, videoUrl, audioUrl = null, credit = null, glbUrls, lessonId, refreshDancer, onRemoveFromMyLessons, onReportOrRemove }: LessonViewerProps,
   phone: boolean,
 ) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
@@ -236,14 +237,22 @@ function useLesson(
     if (stored !== null && cast.ids.includes(stored)) setChoice(stored);
     else if (cast.routines.length > 1 && (!video || video.paused)) setPickerOpen(true);
   }, [multi, cast, lessonId, video, detections]);
-  const chooseDancer = useCallback((id: number) => {
-    if (!cast.ids.includes(id)) return;
+  const selectDancer = useCallback((id: number) => {
     offered.current = true;
     setChoice(id);
     setPickerOpen(false);
-    track("dancer_picked", { persons: cast.ids.length, index: cast.ids.indexOf(id) }, lessonId);
     try { localStorage.setItem(DANCER_KEY(lessonId), "person_" + id); } catch { /* session only */ }
-  }, [cast, lessonId]);
+  }, [lessonId]);
+  const chooseDancer = useCallback((id: number) => {
+    if (!cast.ids.includes(id)) return;
+    selectDancer(id);
+    track("dancer_picked", { persons: cast.ids.length, index: cast.ids.indexOf(id) }, lessonId);
+  }, [selectDancer, cast, lessonId]);
+  const recoverDancer = refreshDancer && (async (id: number) => {
+    if (!await refreshDancer(id)) return false;
+    selectDancer(id);
+    return true;
+  });
   // The other dancers' meshes, faint. Off by default so the 3D is one body to copy.
   const [showEveryone, setShowEveryoneState] = useState(false);
   useEffect(() => {
@@ -570,7 +579,7 @@ function useLesson(
     eights, loop, setLoop, loopEight, here, hereCount, stepLoop, loopLen, setLoopLen, next, done, sameSpan,
     speed, speedPick, pickSpeed, cycleSpeed, nudgeSpeed, buildUp, setBuildUp, passes, setHoldSlow,
     clickOn, setClickOn, clickMode, setClickMode, clickVol, setClickVol, musicVol, setMusicVol, syncOffsetMs, setSyncOffset, showAnds, setShowAnds,
-    multi, selected, chooseDancer, pickerOpen, setPickerOpen, showEveryone, setShowEveryone,
+    multi, selected, chooseDancer, recoverDancer, pickerOpen, setPickerOpen, showEveryone, setShowEveryone,
     panels, maxPanels, bumped, toggleView, mirrored, setMirrored, trace, setTrace, follow, setFollow,
     absent, setAbsent,
     onRemoveFromMyLessons, onReportOrRemove,

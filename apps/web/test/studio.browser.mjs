@@ -310,6 +310,67 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.equal(await button(page, "Back").count(), 0);
     });
 
+    test("recover a missed dancer on request without restarting the video", async () => {
+      const doc = JSON.parse(readFileSync(mp4.replace(/mp4$/, "json"), "utf8"));
+      let status = "available", requests = 0, posts = 0;
+      await page.route("**/api/jobs/job_recover_qa/**", async (route) => {
+        const req = route.request();
+        const key = new URL(req.url()).pathname.split("/").pop();
+        if (key === "video") return route.continue({ url: new URL("/sample/side-to-side.mp4", origin).href });
+        if (key === "result") return route.fulfill({ json: doc });
+        if (key === "extras") {
+          requests++;
+          return route.fulfill({ json: { extras: [{ id: 7, status, seconds_on_screen: 11,
+            thumb: { time: 3.2, box: [.32,.12,.65,.92] } }] } });
+        }
+        if (key === "7" && req.method() === "POST") {
+          posts++;
+          if (posts === 1) return route.fulfill({ status: 403, json: { detail: { error: { message: "Try your code again" } } } });
+          status = "processing";
+          return route.fulfill({ json: { id: 7, status } });
+        }
+        return route.fulfill({ status: 404 });
+      });
+      await visit("/lesson/job_recover_qa");
+      await ready(page);
+      await press("Next beat");
+      await ready(page, .6);
+      await press(/^Playback speed/);
+      await press("0.5×");
+      await press("Views");
+      assert.equal(requests, 0);
+      await press("Someone missing?");
+      await dialog().locator(".st-shot img").waitFor();
+      const code = page.getByLabel("Preview invite code");
+      if (await code.count()) await code.fill("test");
+      await press("Add this dancer");
+      await dialog().getByText("Try your code again").waitFor();
+      await press("Add this dancer");
+      await dialog().getByText(/Keep practicing while/).waitFor();
+      await press("Keep practicing");
+      await ready(page, .6);
+      await press("Play");
+      await page.waitForFunction(() => document.querySelector(".ls-video").currentTime > 1.2);
+      await press("Pause");
+      const pausedAt = await page.locator(".ls-video").evaluate((v) => v.currentTime);
+      doc.persons.push({ ...doc.persons[0], track_id: 7, person_id: "missed" });
+      status = "added";
+      await press("New dancer ready");
+      await press("Practice with this dancer");
+      await button(page, "Choose a dancer").waitFor();
+      await ready(page, pausedAt);
+      assert.equal(await page.locator(".ls-video").evaluate((v) => v.playbackRate), .5);
+      await press("Choose a dancer");
+      await dialog().getByText("Dancer 2").waitFor();
+      assert.equal(await dialog().locator(".st-person").nth(1).getAttribute("aria-pressed"), "true");
+      assert.equal(posts, 2);
+      await press("Keep current dancer");
+      await page.reload();
+      await ready(page);
+      await press("Choose a dancer");
+      assert.equal(await dialog().locator(".st-person").nth(1).getAttribute("aria-pressed"), "true");
+    });
+
     test("learn, join, edit and resume a step", async () => {
       await visit(sample);
       await ready(page);

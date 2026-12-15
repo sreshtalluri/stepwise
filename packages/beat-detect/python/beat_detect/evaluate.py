@@ -16,6 +16,28 @@ from .detectors import get_detector
 from .propose import ProposedGrid, decode_audio, fit_evidence
 
 
+def playback(grid: ProposedGrid, duration: float):
+    """Mirror navigation's timeOfCount, including pickups and extrapolation."""
+    if not grid.confidence:
+        return np.array([]), np.array([])
+    one = grid.playback_count_one_s
+    beats = np.array(grid.beat_times_s)
+    width = grid.seconds_per_count
+    if len(beats) >= 2:
+        width = min(width, np.min(np.diff(beats)))
+    span = int(np.ceil((duration + abs(one)) / width)) + 2
+    index = np.arange(-span, span + 1)
+    if len(beats) >= 2:
+        i = int(np.clip(np.searchsorted(beats, one) - 1, 0, len(beats) - 2))
+        floating = i + (one - beats[i]) / (beats[i + 1] - beats[i]) + index
+        j = np.clip(np.floor(floating).astype(int), 0, len(beats) - 2)
+        times = beats[j] + (beats[j + 1] - beats[j]) * (floating - j)
+    else:
+        times = one + index * grid.seconds_per_count
+    inside = (times >= 0) & (times < duration)
+    return times[inside], times[inside & (index % 4 == 0)]
+
+
 def score(label: dict, one: float, bpm: float) -> dict:
     """Phase uses the reference clock, so choosing another tempo cannot hide a miss."""
     period = float(label["spc"])

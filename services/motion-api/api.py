@@ -249,7 +249,8 @@ def _preview() -> bool:
 def _preview_access(request) -> tuple[int, str, str] | None:
     """Any path which could allocate GPU time is gated before pre-warm."""
     if request.method != "POST" or not (request.url.path.startswith("/clips")
-                                        or request.url.path.endswith("/retry")):
+                                        or request.url.path.rstrip("/").endswith("/retry")
+                                        or "/extras/" in request.url.path):
         return None
     if not ingest.invite_code_ok(request.headers.get("x-invite-code")):
         return 403, "invite_required", "Enter your invite code for 3D processing, or practise on this device."
@@ -1335,6 +1336,10 @@ def get_job_result(job_id: str, tasks: BackgroundTasks = None):
         else:
             tasks.add_task(_touch, clip_id)
 
+    # A worker on another replica may just have published a recovered
+    # dancer. Keep the cheap warm path for lessons without any additions.
+    if (job_id, clip_id) in _R2_VALIDATED and _read_extras_add(clip_id):
+        _R2_VALIDATED.pop((job_id, clip_id), None)
     url = _validated_r2_url(job_id, clip_id)
     if url is not None:
         touch()
@@ -1451,6 +1456,164 @@ def get_job_detections(job_id: str) -> Response:
     if body is None:
         raise HTTPException(404, "No detections for this job yet.")
     return Response(content=body, media_type="application/json")
+
+
+# ---------------------------------------------------------------------------
+# "Someone missing? Show more people": everyone pass 1 saw who tools/
+# dancer_select.py left out of the main cast (milestones.build_extras), and a
+# way to add one of them to this lesson after the fact.
+# ---------------------------------------------------------------------------
+
+def _volume_read_gzip_json(volume: modal.Volume, path: str) -> Optional[dict]:
+    raw = _volume_read_bytes(volume, path)
+    return None if raw is None else json.loads(gzip.decompress(raw))
+
+
+def _extras_add_path(clip_id: str) -> str:
+    return f"/{clip_id}.extras-add.json"
+
+
+def _read_extras_add(clip_id: str) -> dict:
+    entries = _volume_read_json(results_volume, _extras_add_path(clip_id)) or {}
+    # A terminated container cannot publish a final state. Allow time for
+    # the full reconstruction and export timeouts before offering a retry.
+    for entry in entries.values():
+        updated = entry.get("updated_at") or entry.get("requested_at")
+        if entry["state"] in {"queued", "processing"} and updated and time.time() - updated > 100 * 60:
+            entry.update(state="failed", error={"code": "timeout", "retryable": True})
+    return entries
+
+
+def _write_extras_add(clip_id: str, track_id: int, entry: dict) -> None:
+    doc = _read_extras_add(clip_id)
+    doc[str(track_id)] = entry
+    _volume_write_bytes(_extras_add_path(clip_id), json.dumps(doc).encode())
+
+
+def _add_extra_track_fn():
+    # The same class enforces the same concurrency ceiling on both paths.
+    return _reconstructor().add_extra_track
+
+
+def _extra_card(e: dict, entry: dict, fps: float) -> dict:
+    count = e.get("frame_count", len(e.get("frames", [])))  # older sidecars
+    card = {"id": e["id"], "thumb": e["thumb"],
+            "seconds_on_screen": round(count / fps, 1) if fps else None,
+            "status": entry.get("state", "available")}
+    if card["status"] == "failed":
+        error = entry.get("error") or {}
+        # Keep stack traces and internal worker messages private.
+        card["retryable"] = error.get("retryable", True)
+        card["message"] = {
+            "needs_reprocess": "The working files have expired. Import the clip again to add this dancer.",
+            "not_found": "There wasn’t a clear enough view of this person.",
+        }.get(error.get("code"), "Couldn’t add this dancer. Your lesson is still available.")
+    return card
+
+
+@app.get("/jobs/{job_id}/extras")
+def get_job_extras(job_id: str) -> dict:
+    """Thumbnails for the picker's "Someone missing? Show more people" link.
+
+    Unlike `/detections`, a clip with no crowd at all is a normal clip, not a
+    job that has not reached this stage yet, so this answers `{"extras": []}`
+    either way rather than 404 -- the web only shows the link once the list
+    isn't empty.
+
+    Each entry's `status` folds in a pending/finished
+    `POST .../extras/{track_id}` (`_read_extras_add`), so the picker can show
+    progress without a second endpoint: "available" (never asked for),
+    "queued", "processing", "added" or "failed".
+    """
+    clip_id = _clip_id_for(job_id)
+    _refuse_if_removed(clip_id)
+    doc = _volume_read_gzip_json(results_volume, f"/{clip_id}.extras.json.gz") or {}
+    added = _read_extras_add(clip_id)
+    fps = doc.get("fps") or 0.0
+    extras = [_extra_card(e, added.get(str(e["id"]), {}), fps) for e in doc.get("extras", [])]
+    return {"extras": extras}
+
+
+class AddExtraResponse(BaseModel):
+    id: int
+    status: str
+
+
+@app.post("/jobs/{job_id}/extras/{track_id}", response_model=AddExtraResponse)
+def add_extra(job_id: str, track_id: int, http: Request) -> AddExtraResponse:
+    """Queue reconstruction + export of one extra into this lesson.
+
+    `modal_app.add_extra_track` is the GPU stage; it chains its own export
+    stage (export_extra_track_glb) once reconstruction succeeds, the same
+    shape run_clip -> export_clip_gltf already has. Rate-limited and charged
+    like any dispatch (`_limited`): this spends a real, if cheaper, GPU run.
+    Refuses a removed lesson, same as every other write path here. Idempotent
+    on a track already queued, processing or added -- a learner tapping
+    twice, or a client retrying a dropped response, costs one GPU run, not
+    two; a track that failed may be asked for again.
+    """
+    clip_id = _clip_id_for(job_id)
+    _refuse_if_removed(clip_id)
+    extras_doc = _volume_read_gzip_json(results_volume, f"/{clip_id}.extras.json.gz") or {}
+    if not any(e["id"] == track_id for e in extras_doc.get("extras", [])):
+        raise HTTPException(404, "No such extra for this lesson.")
+
+    # Concurrent POSTs can land on different replicas. Serialize only the
+    # read-reserve-spawn transaction. The sidecar owns the longer GPU phase.
+    store = _handoff()
+    key = f"extra-dispatch:{clip_id}"
+    token = {"at": time.time(), "nonce": uuid.uuid4().hex}
+    prior = store.get(key)
+    if prior and token["at"] - prior["at"] > 180:
+        store.pop(key, None)  # API instance died mid-request
+    if not store.put(key, token, skip_if_exists=True):
+        raise _adding()
+    try:
+        return _queue_extra(job_id, clip_id, track_id, http)
+    finally:
+        if store.get(key) == token:
+            store.pop(key, None)
+
+
+def _adding():
+    return HTTPException(409, detail={"error": {"code": "extra_in_progress", "retryable": True,
+                        "message": "Someone is already being added. Try again when they appear."}})
+
+
+def _queue_extra(job_id: str, clip_id: str, track_id: int, http: Request) -> AddExtraResponse:
+    _refuse_if_removed(clip_id)
+    adds = _read_extras_add(clip_id)
+    existing = adds.get(str(track_id))
+    if existing and existing["state"] in ("queued", "processing", "added"):
+        return AddExtraResponse(id=track_id, status=existing["state"])
+    if existing and (existing.get("error") or {}).get("retryable") is False:
+        raise HTTPException(409, "This dancer can no longer be added.")
+    # One writer per lesson: add_extra_track rewrites the clip's npz and the
+    # export rebuilds the whole MotionResult from it, so a second add running
+    # alongside (or the lesson's own export) would drop the other's person.
+    status = jobstore.read_status(results_volume, job_id, _clip_id_for)
+    if not status or status.get("state") != "succeeded":
+        raise HTTPException(409, detail={"error": {"code": "lesson_not_ready", "retryable": True,
+                                                   "message": "This lesson is still being made. Try again when it's ready."}})
+    if any(v["state"] in ("queued", "processing") for v in adds.values()):
+        raise _adding()
+
+    _limited(http, charge_as=(f"{job_id}:extra:{track_id}", clip_id))
+    _write_extras_add(clip_id, track_id,
+                      {"state": "queued", "requested_at": time.time(), "error": None})
+    try:
+        call = _add_extra_track_fn().spawn(clip_id=clip_id, job_id=job_id, track_id=track_id)
+    except Exception as exc:
+        _refuse_if_removed(clip_id)
+        _write_extras_add(clip_id, track_id, {"state": "failed", "updated_at": time.time(),
+                          "error": {"code": "dispatch_failed", "retryable": True}})
+        raise HTTPException(503, "Couldn’t start processing. Try again.") from exc
+    _record_calls(job_id, getattr(call, "object_id", None))
+    if retention.is_removed(results_volume, clip_id):
+        _cancel_inflight(job_id)
+        retention.remove_if_present(results_volume, _extras_add_path(clip_id))
+        raise HTTPException(410, "This lesson has been removed.")
+    return AddExtraResponse(id=track_id, status="queued")
 
 
 # R2 key -> monotonic time it was last seen to exist. Positive answers only, so

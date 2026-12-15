@@ -137,6 +137,8 @@ def test_audit_separates_nominal_and_audible_phase():
 def test_count_total_uses_same_floor_as_typescript_on_a_binary_rounding_edge():
     from beat_detect.propose import _count_total
     assert _count_total(0, .1, 1.0) == 11
+
+
 def test_acceleration_keeps_the_first_pulse_and_the_phrase():
     # A line through the middle would put count 1 closer to a different beat.
     intervals = np.linspace(.54, .46, 95)

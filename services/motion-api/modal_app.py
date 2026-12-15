@@ -482,6 +482,13 @@ class Reconstructor:
                          job_id=job_id, retry_count=retry_count, beats_call_id=beats_call_id)
 
     @modal.method()
+    def add_extra_track(self, clip_id: str, job_id: str, track_id: int):
+        """Share the regular reconstruction queue, weights and GPU cap."""
+        if self.model.done() and self.model.exception() is not None:
+            self.model = self._pool.submit(self._load_model)
+        return _recover_and_report(clip_id, job_id, track_id, self.detector, self.model)
+
+    @modal.method()
     def run_when_handed(self, token: str):
         """Pre-warm, then run the job api.py hands over under `token`.
 
@@ -577,7 +584,7 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 180.1, bbox_t
     sys.path.insert(0, "/app")
     import observability
     import retention
-    from milestones import build_detections, counts_milestone
+    from milestones import build_detections, build_extras, counts_milestone
 
     job_id = job_id or f"job_{clip_id}_{int(time.time())}"
     # Before every durable write: a removal raises retention.Removed here and
@@ -644,6 +651,19 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 180.1, bbox_t
             milestones["dancers"] = len(doc["dancers"])
         except Exception as e:  # noqa: BLE001
             print(f"[detections] {clip_id}: sidecar not written ({type(e).__name__}: {e})")
+
+        # Keep the picker's thumbnail coordinates separate. No bystander
+        # skeletons, images or frame histories go into the lesson.
+        if d.get("extra_track_ids") and d["active_track_ids"]:
+            import gzip
+            guard()
+            try:
+                cards = build_extras(d["sample_times_s"], d["raw_detections"], d["extra_track_ids"],
+                                     d["frame_width"], d["frame_height"])
+                with gzip.open(f"{RESULTS_DIR}/{clip_id}.extras.json.gz", "wt") as f:
+                    json.dump(cards, f, separators=(",", ":"))
+            except Exception as e:
+                print(f"[extras] {clip_id}: thumbnails unavailable ({type(e).__name__})")
 
     write_status("queued", "", None)
 
@@ -804,6 +824,217 @@ def run_clip(clip_id: str, fps: float = 15.0, max_seconds: float = 180.1, bbox_t
         # FunctionCall.from_id(...).get() to wait on it (e.g. evaluation).
         "export_call_id": export_call.object_id,
     }
+
+
+def _extras_status_path(clip_id: str) -> str:
+    return f"{RESULTS_DIR}/{clip_id}.extras-add.json"
+
+
+def _write_extras_status(clip_id: str, track_id: int, state: str, error: dict | None = None) -> None:
+    """Record one extra's add-to-lesson progress, for api.py's
+    `GET /jobs/{job_id}/extras` to show. Best-effort and pipeline-internal
+    (not a motion-contract document, like performance.json or detections.json):
+    a write that fails costs the picker a status update, never the
+    reconstruction or export it is reporting on."""
+    import json
+    import time
+
+    try:
+        path = _extras_status_path(clip_id)
+        try:
+            doc = json.load(open(path))
+        except FileNotFoundError:
+            doc = {}
+        doc[str(track_id)] = {"state": state, "error": error, "updated_at": time.time()}
+        with open(path, "w") as f:
+            json.dump(doc, f)
+        results.commit()
+    except Exception as e:  # noqa: BLE001
+        print(f"[extras] {clip_id} track {track_id}: could not record status ({type(e).__name__}: {e})")
+
+
+def _recover_and_report(clip_id: str, job_id: str, track_id: int, detector, model) -> dict:
+    import sys
+    sys.path.insert(0, "/app")
+    import retention
+
+    try:
+        retention.ensure_not_removed(results, clip_id, reload=True)
+        try:
+            out = _add_extra_track(clip_id, job_id, track_id, detector, model)
+        except retention.Removed:
+            raise
+        except Exception:
+            retention.ensure_not_removed(results, clip_id)
+            _write_extras_status(clip_id, track_id, "failed", {
+                "code": "reconstruction_error", "retryable": True})
+            raise
+        retention.ensure_not_removed(results, clip_id)
+        return out
+    except retention.Removed:
+        return retention.stop_and_sweep(uploads, results, clip_id, job_id,
+                                        {RESULTS_DIR: results, UPLOADS_DIR: uploads})
+
+
+def _add_extra_track(clip_id: str, job_id: str, track_id: int, detector=None, model=None) -> dict:
+    """The real work behind `add_extra_track`, split out so it is callable
+    without the GPU decorator (tests monkeypatch its building blocks the way
+    test_export_status.py does for `_export_clip_gltf`).
+
+    TODO(show-more-people, bigger pipeline change): when the npz has already
+    been reaped, this refuses rather than reconstructing. Closing that gap is
+    deliberately NOT done here -- it needs a real decision, not a patch:
+    either (a) keep the npz an extra few days specifically for this feature
+    (cheap: ~50-200 MB/day across active lessons, see retention.py's storage
+    math), which trades a privacy-driven cleanup for a product feature and so
+    wants the owner's sign-off, or (b) re-run pass 1+2 for the WHOLE clip from
+    the source video (still on R2/the uploads Volume until the lesson is
+    removed) to rebuild a fresh npz with every main dancer AND this one
+    extra -- full GPU cost again, for one more person.
+    """
+    import os
+    import sys
+
+    import numpy as np
+
+    sys.path.insert(0, "/app")
+    import retention
+
+    def guard() -> None:
+        retention.ensure_not_removed(results, clip_id)
+
+    results.reload()  # this request's "queued" write (api.py) and any earlier add's npz
+    npz_path = f"{RESULTS_DIR}/{clip_id}.npz"
+    if not os.path.exists(npz_path):
+        _write_extras_status(clip_id, track_id, "failed", {
+            "code": "needs_reprocess",
+            "message": "This lesson's working data has been cleaned up, so this person "
+                       "can't be added without reconstructing the whole clip again.",
+            "retryable": False,
+        })
+        return {"added": False, "reason": "no_npz"}
+
+    data, per_frame, fps = _export_inputs(clip_id)
+    confident_track_ids = data["confident_track_ids"].tolist()
+    raw_detections = list(data["raw_detections"])
+
+    if track_id in confident_track_ids:
+        # Reconstruction already landed in the npz (an earlier attempt, or a
+        # retry after the export stage alone failed) -- just make sure export
+        # and republish run.
+        _write_extras_status(clip_id, track_id, "processing")
+        export_call = export_extra_track_glb.spawn(clip_id, job_id, track_id)
+        return {"added": False, "export_call_id": export_call.object_id}
+
+    boxes_by_frame = {}
+    for i, det in enumerate(raw_detections):
+        ids = list(det["track_ids"])
+        if track_id in ids:
+            boxes_by_frame[i] = np.asarray(det["boxes"][ids.index(track_id)], dtype=np.float64)
+    if not boxes_by_frame:
+        _write_extras_status(clip_id, track_id, "failed", {
+            "code": "not_found", "message": "This person was not seen clearly enough to add.",
+            "retryable": False,
+        })
+        return {"added": False, "reason": "no_boxes"}
+
+    _write_extras_status(clip_id, track_id, "processing")
+
+    # Deferred past every early exit above: these need the full cv_image
+    # stack (cv2, the detector, SAM 3D Body), which a lesson that turns out
+    # to be idempotent-done or un-reconstructable above never has to load.
+    import shutil
+    from pathlib import Path
+
+    import cv2
+
+    sys.path.insert(0, "/app/fast-sam-3d-body")
+    from tools.hand_crops import annotate_clip
+    from tools.process_clip import _strip_person, extract_frames, recon_groups, save_clip_result
+    from tools.skeleton_constraints import constrain_clip
+    from tools.smoothing import repair_clip_orientation, smooth_clip_result
+
+    sample_times_s = data["sample_times_s"]
+    upload_path = f"{UPLOADS_DIR}/{clip_id}.mp4"
+    if not os.path.exists(upload_path):
+        uploads.reload()
+    video_path = upload_path if os.path.exists(upload_path) else f"{CLIPS_DIR}/{clip_id}.mp4"
+    frames_dir = f"/tmp/{clip_id}_extra{track_id}_frames"
+    shutil.rmtree(frames_dir, ignore_errors=True)
+    per_frame = list(per_frame)
+    try:
+        extract_frames(video_path, frames_dir, fps=fps, max_seconds=float(sample_times_s[-1]) + 1.0 / fps)
+        frame_files = sorted(Path(frames_dir).glob("frame_*.jpg"))
+        # The same frames ffmpeg gave pass 1/2 at export time (same video, same
+        # fps); still, never index past what was actually extracted this time.
+        boxes_by_frame = {i: b for i, b in boxes_by_frame.items() if i < len(frame_files)}
+        if not boxes_by_frame:
+            raise ValueError("re-extracted frames do not cover this person's recorded frames")
+
+        from sam_3d_body import SAM3DBodyEstimator
+        detector.detector.reset()
+        network, cfg = model.result()
+        estimator = SAM3DBodyEstimator(sam_3d_body_model=network, model_cfg=cfg, human_detector=detector)
+        groups = recon_groups([int(i in boxes_by_frame) for i in range(len(frame_files))])
+        checked = -15
+        for group in groups:
+            if group[-1] - checked >= 15:
+                guard()
+                checked = group[-1]
+            imgs = [cv2.imread(str(frame_files[i])) for i in group]
+            boxes = [boxes_by_frame[i][None, :] for i in group]
+            single = len(group) == 1
+            predictions = estimator.process_one_image(
+                imgs[0] if single else imgs, bboxes=boxes[0] if single else boxes,
+                bbox_thr=0.1, hand_box_source="yolo_pose")
+            for i, people in zip(group, [predictions] if single else predictions, strict=True):
+                if people:
+                    per_frame[i] = {**per_frame[i], track_id: _strip_person(people[0])}
+    finally:
+        shutil.rmtree(frames_dir, ignore_errors=True)
+
+    guard()
+    width, height = int(data["frame_width"]), int(data["frame_height"])
+    constrain_clip(per_frame, [track_id])
+    annotate_clip(per_frame, raw_detections, [track_id], width, height)
+    recovered = {
+        "per_frame": per_frame, "raw_detections": raw_detections,
+        "sample_times_s": np.asarray(sample_times_s, dtype=np.float64),
+        "confident_track_ids": [track_id], "frame_width": width, "frame_height": height,
+    }
+    repair_clip_orientation(recovered)
+    smoothed = data["smoothed"].item() if "smoothed" in data.files else {}
+    smoothed.update(smooth_clip_result(recovered))
+
+    result = {
+        "sample_times_s": sample_times_s,
+        "per_frame": per_frame,
+        "smoothed": smoothed,
+        "raw_detections": raw_detections,
+        "confident_track_ids": [*confident_track_ids, track_id],  # preserve existing indices
+        "faces": data["faces"],
+        "elapsed_s": float(data["elapsed_s"]),
+        "peak_vram_bytes": int(data["peak_vram_bytes"]),
+        "n_frames_ok": sum(bool(frame) for frame in per_frame),
+        "n_frames_total": int(data["n_frames_total"]),
+        "frame_width": width,
+        "frame_height": height,
+    }
+    guard()
+    data.close()
+    # A failed write must leave the lesson's previous working file intact.
+    temp = f"{RESULTS_DIR}/{clip_id}.recovering.npz"
+    try:
+        save_clip_result(result, temp)
+        guard()
+        os.replace(temp, npz_path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+    results.commit()
+    guard()
+
+    export_call = export_extra_track_glb.spawn(clip_id, job_id, track_id)
+    return {"added": False, "export_call_id": export_call.object_id}
 
 
 @app.function(image=base_image, gpu=GPU_TIER, timeout=600)
@@ -1004,6 +1235,8 @@ gltf_image = (
     # Mounted at container start, same pattern as cv_image's VENDOR_DIR --
     # editing region_mask.py doesn't force a rebuild of the layers above.
     .add_local_dir(GLTF_TOOLS_DIR, remote_path="/app/motion-api-tools")
+    .add_local_file(os.path.join(os.path.dirname(__file__), "milestones.py"), "/app/milestones.py")
+    .add_local_file(os.path.join(VENDOR_DIR, "tools/choreography.py"), "/app/choreography.py")
     # R2 publication happens here, at the end of export, because this is the
     # first moment every delivered byte of a lesson exists (infrastructure.md
     # migration step 5). Mounted alongside the assembly for the same reason.
@@ -1082,10 +1315,10 @@ BEAT_DETECT_DIR = os.path.join(
 #
 # Beats come from Beat This! (docs/research/downbeat-models.md): CPU-only
 # torch from PyTorch's CPU index (~200 MB wheel; PyPI's Linux wheel drags in
-# GBs of CUDA this image never uses), and the final0 (81 MB) and small0 (8 MB,
-# a second downbeat opinion) checkpoints baked in at build time so no job ever
-# fetches them from JKU's server. Import + load is ~1 s once per container,
-# then ~1-2 s of CPU per 30 s clip.
+# GBs of CUDA this image never uses). Both the default final0/small0 pair
+# and the optional final2/small2 downbeat heads are baked in at build time so
+# no job ever fetches them from JKU's server. Import + load is ~1 s once per
+# container, then a few seconds of CPU per 30 s clip (docs/research/downbeat-bench.md).
 beat_image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("torch==2.14.0", "torchaudio==2.11.0", index_url="https://download.pytorch.org/whl/cpu")
@@ -1093,7 +1326,8 @@ beat_image = (
     # early on solo-02). propose_grid runs imageio-ffmpeg's pinned 7.x build.
     .pip_install("librosa>=0.10", "numpy>=1.26", "soundfile>=0.12", "imageio-ffmpeg==0.6.0",
                  "beat-this==1.1.0", "boto3")
-    .run_commands("python -c \"from beat_this.inference import load_model; load_model('final0'); load_model('small0')\"")
+    .run_commands("python -c \"from beat_this.inference import load_model; "
+                  "load_model('final0'); load_model('small0'); load_model('final2'); load_model('small2')\"")
     .env({"STEPWISE_BEAT_DETECTOR": os.getenv("STEPWISE_BEAT_DETECTOR") or "beat-this"})
     .add_local_dir(BEAT_DETECT_DIR, remote_path="/app/beat_detect")
     .add_local_file(os.path.join(os.path.dirname(__file__), "retention.py"), "/app/retention.py")
@@ -1928,6 +2162,145 @@ def export_track_glb(clip_id: str, track_id: int) -> bytes | None:
     return _track_glb(clip_id, track_id, per_frame, fps, _standard_body())
 
 
+# Stage B of add_extra_track (modal_app.py's reconstruction stage, cv_image):
+# this one dancer's GLB, built the same way export_clip_gltf builds every main
+# dancer's, then folded into the lesson's MotionResult by re-running
+# build_motion_result on the npz add_extra_track already updated -- the
+# document comes back with everyone, not just the new person spliced in by
+# hand, and ships through the same validate -> Volume -> R2 order export does.
+@app.function(image=gltf_image, cpu=2.0, memory=4096,
+              volumes={WEIGHTS_DIR: weights, RESULTS_DIR: results, UPLOADS_DIR: uploads},
+              secrets=R2_SECRET + OBS_SECRETS, timeout=3 * EXPORT_TIMEOUT_S)
+def export_extra_track_glb(clip_id: str, job_id: str, track_id: int) -> dict:
+    return _export_extra_and_report(clip_id, job_id, track_id)
+
+
+def _export_extra_and_report(clip_id: str, job_id: str, track_id: int) -> dict:
+    import sys
+    sys.path.insert(0, "/app")
+    import retention
+
+    try:
+        try:
+            out = _export_extra_track(clip_id, job_id, track_id)
+        except retention.Removed:
+            raise
+        except Exception:
+            retention.ensure_not_removed(results, clip_id)
+            _write_extras_status(clip_id, track_id, "failed", {"code": "export_error", "retryable": True})
+            raise
+        retention.ensure_not_removed(results, clip_id)
+        _write_extras_status(clip_id, track_id, "added")
+        retention.ensure_not_removed(results, clip_id)
+        return out
+    except retention.Removed:
+        retention.stop_and_sweep(uploads, results, clip_id, job_id, {RESULTS_DIR: results})
+        return {"added": False, "reason": "removed"}
+
+
+def _visible_detections(current: dict, data, track_id: int, fps: float) -> dict:
+    """Keep existing leads and selections stable when a dancer is restored."""
+    from choreography import group_routines
+    from milestones import build_detections
+
+    ids = [p["id"] for p in current.get("dancers", [])]
+    if not ids:
+        ids = data["confident_track_ids"].tolist()
+    lead_first = [i for group in current.get("routines", []) for i in group["members"]]
+    ranked = list(dict.fromkeys([*lead_first, *ids, track_id]))
+    raw, times = data["raw_detections"], data["sample_times_s"]
+    return build_detections(
+        times, raw, ranked, int(data["frame_width"]), int(data["frame_height"]),
+        target_fps=max(3., 15 * min(1., 16000 / (len(ranked) * len(times)))),
+        routines=group_routines(raw, ranked, fps),
+    )
+
+
+def _preserve_lesson_counts(doc: dict, path: str):
+    """The owner may have corrected the published grid after inference."""
+    import gzip
+    import json
+    try:
+        with gzip.open(path, "rt") as f:
+            previous = json.load(f)
+    except FileNotFoundError:
+        return
+    grid = previous.get("doc", previous).get("proposed_counts")
+    if grid:
+        doc["proposed_counts"] = grid
+
+
+def _export_extra_track(clip_id: str, job_id: str, track_id: int) -> dict:
+    import json
+    import os
+    import sys
+
+    results.reload()  # add_extra_track's npz write, just committed
+    sys.path.insert(0, "/app")
+    sys.path.insert(0, "/app/packages/motion-contract/python")
+    import motion_result
+    import retention
+    import storage
+    from motion_contract import validate_motion_result
+
+    def guard() -> None:
+        retention.ensure_not_removed(results, clip_id)
+
+    guard()
+    data, per_frame, fps = _export_inputs(clip_id)
+    glb = _track_glb(clip_id, track_id, per_frame, fps, _standard_body())
+    if glb is None:
+        raise RuntimeError(f"track {track_id}: no observed samples after reconstruction")
+
+    guard()
+    glb_name = storage.versioned_name(f"{clip_id}_track{track_id}.glb", glb)
+    out_path = f"{RESULTS_DIR}/{glb_name}"
+    with open(out_path, "wb") as f:
+        f.write(glb)
+
+    manifest_path = f"{RESULTS_DIR}/{clip_id}.export-manifest.json"
+    with open(manifest_path) as f:
+        manifest = json.load(f)
+    manifest["glb_paths"][str(track_id)] = glb_name
+    detection_path = f"{RESULTS_DIR}/{clip_id}.detections.json"
+    current = json.load(open(detection_path)) if os.path.exists(detection_path) else {}
+    detections = _visible_detections(current, data, track_id, fps)
+    data.close()
+    del data, per_frame
+
+    perf_path = f"{RESULTS_DIR}/{clip_id}.performance.json"
+    perf = json.load(open(perf_path)) if os.path.exists(perf_path) else None
+    beats_path = f"{RESULTS_DIR}/{clip_id}.beats.json"
+    beats = json.load(open(beats_path)) if os.path.exists(beats_path) else None
+    npz_bytes = open(f"{RESULTS_DIR}/{clip_id}.npz", "rb").read()
+    doc = motion_result.build_motion_result(job_id, clip_id, npz_bytes, manifest, perf, beats)
+    mr_path = f"{RESULTS_DIR}/{clip_id}.motion-result.json.gz"
+    _preserve_lesson_counts(doc, mr_path)
+    check = validate_motion_result(doc)
+    if not check.valid:
+        raise ValueError(f"contract validation failed: {check.errors[:5]}")
+    gz = motion_result.dump_doc(doc)
+    mr_version = storage.content_version(gz)
+    guard()
+    with open(mr_path, "wb") as f:
+        f.write(gz)
+    with open(manifest_path, "w") as f:
+        json.dump(manifest, f)
+    guard()
+    results.commit()
+
+    guard()
+    published = _publish_to_r2(clip_id, [out_path], job_id, mr_version)
+    if storage.enabled() and storage.motion_result_key(clip_id) not in published:
+        raise RuntimeError("Could not update the published lesson")
+    guard()
+    with open(detection_path, "w") as f:
+        json.dump(detections, f, separators=(",", ":"))
+    results.commit()
+    return {"clip_id": clip_id, "track_id": track_id, "glb_name": glb_name,
+            "motion_result_version": mr_version, "r2_published": published}
+
+
 def export_timeout_s(clip_s: float) -> int:
     """export_clip_gltf's (and each export_track_glb's) timeout for a clip this
     long: EXPORT_TIMEOUT_S per started minute. api.py's watchdog waits past the
@@ -2307,6 +2680,15 @@ def _sweep_expired(dry_run: bool):
                 "would_check_tombstone_text": old_tombs, "kept": len(live) - len(expired)}
 
     for clip_id in reap_npz:
+        # Do not delete the working file out from under a learner. Drop
+        # the thumbnail references at the same time as their backing data.
+        entries = retention.read_json(results, f"/{clip_id}.extras-add.json") or {}
+        if any(e["state"] in ("processing", "queued")
+               and now - (e.get("updated_at") or e.get("requested_at") or 0) <= 6000
+               for e in entries.values()):
+            continue
+        retention.remove_if_present(results, f"/{clip_id}.extras.json.gz")
+        retention.remove_if_present(results, f"/{clip_id}.extras-add.json")
         retention.remove_if_present(results, f"/{clip_id}.npz")
     for clip_id in expired:
         # The same deletion path a takedown uses, on purpose: if these two ever

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import LessonViewer from "./LessonViewer";
 import RemoveLessonDialog from "./RemoveLessonDialog";
@@ -10,7 +10,7 @@ import { LESSONS, lessonSource, parseCredit, type Credit } from "../lib/lessons"
 import { captureThumb, forgetLesson, hasThumb, recordOpened } from "../lib/myLessons";
 import { lesson as lessonCopy } from "../lib/copy";
 import { earlyProposal, isDetections, type Detections } from "../lib/flow";
-import { forgetLessonDoc, loadLessonDoc, type DocLoad } from "../lib/lessonDoc";
+import { fetchLessonDoc, forgetLessonDoc, loadLessonDoc, type DocLoad } from "../lib/lessonDoc";
 import { localClipUrl, releaseClip, type JobStatus } from "../lib/jobStatus";
 import { probeVideo, type VideoInfo } from "../lib/video";
 
@@ -73,7 +73,7 @@ function useDetections(url: string | null, processing: boolean) {
     void read(0);
     return () => { ctrl.abort(); clearTimeout(timer); };
   }, [url, processing, data]);
-  return data;
+  return [data, setData] as const;
 }
 
 export default function LessonLoader({ lessonId, progress }: { lessonId: string; progress?: Progress }) {
@@ -89,7 +89,24 @@ export default function LessonLoader({ lessonId, progress }: { lessonId: string;
   const status = load?.kind === "error" ? load.status : null;
   const detectUrl = !isExample && (done || progress.milestones.dancers != null) ?
     "/api/jobs/" + encodeURIComponent(lessonId) + "/detections" : null;
-  const detections = useDetections(detectUrl, !done);
+  const [detections, setDetections] = useDetections(detectUrl, !done);
+  const refreshDancer = useCallback(async (id: number) => {
+    // Keep the player and its audio clock mounted. Only swap in a complete
+    // document that actually contains the requested model.
+    const [next, points] = await Promise.all([
+      fetchLessonDoc(source.docUrl),
+      detectUrl && fetch(detectUrl, { cache: "no-store" })
+        .then((res) => res.ok ? res.json() : null).catch(() => null),
+    ]);
+    if (next.kind === "error") {
+      if (next.status === 410) setLoad(next);
+      return false;
+    }
+    if (!next.doc.persons.some((p) => p.track_id === id)) return false;
+    if (points && isDetections(points)) setDetections(points);
+    setLoad(next);
+    return true;
+  }, [source.docUrl, detectUrl, setDetections]);
   const meta = useMemo(() => preview ? {
     ...preview, counts: earlyProposal(progress?.milestones.counts, preview.durationS),
   } : undefined, [preview, progress?.milestones.counts]);
@@ -116,7 +133,7 @@ export default function LessonLoader({ lessonId, progress }: { lessonId: string;
   }, [source.creditUrl]);
 
   const title = source.title ?? (credit ? lessonCopy.creditTitle(credit) : lessonCopy.load.jobTitle);
-  const dancers = detections?.dancers.length ?? doc?.persons.length ?? progress?.milestones.dancers ?? 0;
+  const dancers = Math.max(detections?.dancers.length ?? 0, doc?.persons.length ?? 0, progress?.milestones.dancers ?? 0);
   const durationS = preview?.durationS ?? doc?.source_video.duration_s ?? 0;
   useEffect(() => {
     if (isExample) return;
@@ -140,6 +157,7 @@ export default function LessonLoader({ lessonId, progress }: { lessonId: string;
     <LessonViewer key={lessonId} doc={doc} meta={meta} lessonId={lessonId} title={title}
       videoUrl={preview?.url ?? source.videoUrl} audioUrl={doc ? source.audioUrl : null}
       nativeAudio={!doc && !preview?.url.startsWith("blob:")} detections={detections}
+      refreshDancer={doc && !isExample ? refreshDancer : undefined}
       credit={credit ?? null} glbUrls={doc ? source.glbUrls(doc) : []}
       status={status != null ? <button className="st-job" onClick={() => location.reload()}>Couldn’t load 3D. Retry</button> :
         doc ? undefined : progress?.message}

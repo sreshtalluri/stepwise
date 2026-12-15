@@ -69,6 +69,16 @@ Install the package and bake its weights into `beat_image` in `services/motion-a
 
 ## Compare
 
+To repeat the [earlier benchmark](../../docs/research/downbeat-bench.md) on the current player, use a fresh output directory. The harness now follows the audible tempo map. The model suffix changes only the bar vote. Pulse and phrase use the same checkpoints in each run. Use `STEPWISE_BEAT_DETECTOR=beat-this-bars-final2+small2` to try the alternate pair in a deployment. The image includes both pairs. The offline `all6` variant needs two more checkpoints.
+
+```sh
+cd python
+uv run --with mir_eval python bench/bench.py --ours ~/.stepwise-clips \
+  --models ours,ours-final2+small2,ours-final0+final2+small0+small2 --out /tmp/stepwise-bars
+```
+
+Use the dedicated evaluation for starts at different points in the music.
+
 ```sh
 cd python
 uv sync

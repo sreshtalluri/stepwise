@@ -86,7 +86,9 @@ def _check_invariants(doc: dict[str, Any]) -> list[str]:
         times = pc.get("beat_times_s", [])
         if any(b <= a for a, b in zip(times, times[1:])):
             errors.append("proposed_counts.beat_times_s must be strictly increasing")
-        expected = max(1, int((end_s - pc["count_one_s"]) // pc["seconds_per_count"]) + 1)
+        # JS uses Math.floor(a / b). Python's // can round one lower,
+        # e.g. a 0.4 s pulse ending exactly on the two-second boundary.
+        expected = max(1, int((end_s - pc["count_one_s"]) / pc["seconds_per_count"]) + 1)
         if pc["count_total"] != expected:
             errors.append(
                 f"proposed_counts.count_total is {pc['count_total']} but the grid over "

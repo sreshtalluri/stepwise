@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Rect } from "../../lib/motion";
-import { stillCrop } from "../../lib/dancers";
+import { spotlight, stillCrop } from "../../lib/dancers";
 import { frameSource } from "../../lib/video";
 import type { CountGrid } from "../../../../packages/navigation/src/core";
 import { visibleCount } from "../../lib/transport";
@@ -449,11 +449,22 @@ export function useFrameGrabs(
     v.src = frameSource(videoUrl);
     const set = (i: number, url: string | null) => setUrls((prev) => prev.map((u, k) => (k === i ? url : u)));
     const failAll = () => setUrls((prev) => prev.map((u) => (u === undefined ? null : u)));
+    let stopWaiting: (() => void) | undefined;
     const waitFor = (ev: string, ms: number) =>
       new Promise<boolean>((resolve) => {
-        const t = window.setTimeout(() => resolve(false), ms);
-        v.addEventListener(ev, () => (clearTimeout(t), resolve(true)), { once: true });
-        v.addEventListener("error", () => (clearTimeout(t), resolve(false)), { once: true });
+        const finish = (ok: boolean) => {
+          clearTimeout(timer);
+          v.removeEventListener(ev, ready);
+          v.removeEventListener("error", fail);
+          stopWaiting = undefined;
+          resolve(ok);
+        };
+        const ready = () => finish(true);
+        const fail = () => finish(false);
+        stopWaiting = fail;
+        const timer = window.setTimeout(fail, ms);
+        v.addEventListener(ev, ready);
+        v.addEventListener("error", fail);
       });
     (async () => {
       if (v.readyState < 2 && !(await waitFor("loadeddata", 15000))) return void (cancelled || failAll());
@@ -479,10 +490,20 @@ export function useFrameGrabs(
         c.height = 320;
         let url: string | null = null;
         try {
-          c.getContext("2d")?.drawImage(v, r.x * vw, r.y * vh, r.width * vw, r.height * vh, 0, 0, 240, 320);
+          const ctx = c.getContext("2d");
+          if (!ctx) throw new Error("Canvas unavailable");
+          ctx.drawImage(v, r.x * vw, r.y * vh, r.width * vw, r.height * vh, 0, 0, c.width, c.height);
+          const mask = spotlight(box, r);
+          if (mask) {
+            ctx.fillStyle = "rgba(17, 15, 13, .55)";
+            ctx.beginPath();
+            ctx.rect(0, 0, c.width, c.height);
+            ctx.rect(mask.x * c.width, mask.y * c.height, mask.width * c.width, mask.height * c.height);
+            ctx.fill("evenodd");
+          }
           url = c.toDataURL("image/jpeg", 0.8);
         } catch {
-          url = null; // tainted after all: fall back to the live video
+          url = null;
         }
         set(i, url);
       }
@@ -491,6 +512,7 @@ export function useFrameGrabs(
     })();
     return () => {
       cancelled = true;
+      stopWaiting?.();
       v.removeAttribute("src");
       v.load();
     };

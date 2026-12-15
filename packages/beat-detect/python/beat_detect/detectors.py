@@ -90,21 +90,33 @@ def _choose_pulse(primary, secondary):
     return beats, bars, other
 
 
+BAR_MODELS: dict[str, tuple[str, ...]] = {
+    "final0+small0": ("final0", "small0"),
+    "final2+small2": ("final2", "small2"),
+    "final0+final2+small0+small2": ("final0", "final2", "small0", "small2"),
+    "all6": ("final0", "final1", "final2", "small0", "small1", "small2"),
+}
+
+
 class BeatThis:
     """Default uses two soft heads. The small variant is a CPU alternative."""
 
-    def __init__(self, models: tuple[str, ...] = ("final0", "small0"), *, two_bar_pass: bool = True):
+    def __init__(self, models: tuple[str, ...] = ("final0", "small0"), *, two_bar_pass: bool = True,
+                 downbeat_models: tuple[str, ...] | None = None):
         self.models = models
+        self.downbeat_models = downbeat_models or models
         self.two_bar_pass = two_bar_pass and len(models) > 1
         label = " + two-bar pass" if self.two_bar_pass else ""
+        if self.downbeat_models != models:
+            label += f" (bar vote: {' + '.join(self.downbeat_models)})"
         self.info = ModelInfo(f"Beat This! ({' + '.join(models)}){label}", "beat-this==1.1.0", "MIT")
 
     @lru_cache(maxsize=2)
     def _load(self):
         from beat_this.inference import Audio2Beats, Spect2Frames
-        primary, *rest = self.models
+        primary, *rest = dict.fromkeys((*self.models, *self.downbeat_models))
         return (Audio2Beats(primary, device="cpu", dbn=False),
-                [Spect2Frames(name, device="cpu") for name in rest])
+                {name: Spect2Frames(name, device="cpu") for name in rest})
 
     def detect(self, mono: np.ndarray, sample_rate: int) -> Evidence:
         import torch
@@ -113,12 +125,15 @@ class BeatThis:
             spect = primary.signal2spect(mono, sample_rate)
             beat, down = primary.spect2frames(spect)
             beats, downbeats = primary.frames2beats(beat, down)
-            extra = [m(spect) for m in others]
-            probs = torch.sigmoid(torch.stack([down, *(d for _, d in extra)])).numpy()
+            # Use one spectrogram for all heads. Vary the bar vote without
+            # changing the pulse, its fallback or the two-bar phrase pass.
+            frames = {self.models[0]: (beat, down)}
+            frames.update((name, model(spect)) for name, model in others.items())
+            probs = torch.sigmoid(torch.stack([frames[m][1] for m in self.downbeat_models])).numpy()
             support = None
-            if extra:
+            if len(self.models) > 1:
                 beats, downbeats, support = _choose_pulse(
-                    (beats, downbeats), primary.frames2beats(*extra[0]))
+                    (beats, downbeats), primary.frames2beats(*frames[self.models[1]]))
             phrase = None
             phrase_fps = 50.
             if self.two_bar_pass and len(beats) >= 16:
@@ -132,7 +147,7 @@ class BeatThis:
                     fast = torch.nn.functional.interpolate(
                         spect.T[None], scale_factor=1 / speed, mode="linear", align_corners=False,
                     )[0].T.contiguous()
-                    heads = [m(fast)[1] for m in (primary.spect2frames, *others)]
+                    heads = [primary.spect2frames(fast)[1], *(others[m](fast)[1] for m in self.models[1:])]
                     phrase = torch.sigmoid(torch.stack(heads)).numpy()
         return Evidence(np.asarray(beats, float), np.asarray(downbeats, float), probs,
                         supporting_beats=np.asarray(support, float) if support is not None else None,
@@ -147,6 +162,8 @@ def _load_detector(name: str) -> Detector:
         return BeatThis(two_bar_pass=False)
     if name == "beat-this-small":
         return BeatThis(("small0",))
+    if name.startswith("beat-this-bars-") and name.removeprefix("beat-this-bars-") in BAR_MODELS:
+        return BeatThis(downbeat_models=BAR_MODELS[name.removeprefix("beat-this-bars-")])
     # Deployment config only. Never load Python modules from a user request.
     plugins = list(entry_points(group="stepwise.beat_detectors", name=name))
     if len(plugins) != 1:

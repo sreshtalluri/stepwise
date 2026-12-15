@@ -20,6 +20,7 @@ import numpy as np
 import soundfile
 
 from beat_detect import fit_evidence, get_detector
+from beat_detect.evaluate import playback
 
 
 def references(directory: Path):
@@ -53,28 +54,6 @@ def excerpt(mix: Path, period: float, fraction: float, amount: float):
     n = np.arange(np.ceil(offset / period), np.floor((offset + t[-1]) / period) + 1)
     ref = np.interp(n * period - offset, u, t)
     return audio, sr, (ref, ref[n % 4 == 0])
-
-
-def playback(grid, duration: float):
-    """Mirror navigation's timeOfCount, including pickups and extrapolation."""
-    if not grid.confidence:
-        return np.array([]), np.array([])
-    one = grid.playback_count_one_s
-    beats = np.array(grid.beat_times_s)
-    width = grid.seconds_per_count
-    if len(beats) >= 2:
-        width = min(width, np.min(np.diff(beats)))
-    span = int(np.ceil((duration + abs(one)) / width)) + 2
-    index = np.arange(-span, span + 1)
-    if len(beats) >= 2:
-        i = int(np.clip(np.searchsorted(beats, one) - 1, 0, len(beats) - 2))
-        floating = i + (one - beats[i]) / (beats[i + 1] - beats[i]) + index
-        j = np.clip(np.floor(floating).astype(int), 0, len(beats) - 2)
-        times = beats[j] + (beats[j + 1] - beats[j]) * (floating - j)
-    else:
-        times = one + index * grid.seconds_per_count
-    inside = (times >= 0) & (times < duration)
-    return times[inside], times[inside & (index % 4 == 0)]
 
 
 def matches(ref, est):

@@ -83,7 +83,7 @@ def test_absent_dancer_and_low_score_keypoint_are_null():
     assert frames[1][0] is None
 
 
-def test_extras_keep_every_frame_of_who_was_left_out_in_pixels():
+def test_extras_keep_one_thumbnail_and_no_pose_history():
     raw = [{"track_ids": [1, 7], "boxes": [[0, 0, 10, 10], [10, 20, 30, 60]],
             "keypoints": [[[5.0, 5.0, 0.9]] * 17, [[20.04, 40.0, 0.123]] * 17]},
            {"track_ids": [1], "boxes": [[0, 0, 10, 10]], "keypoints": [[[5.0, 5.0, 0.9]] * 17]},
@@ -91,9 +91,8 @@ def test_extras_keep_every_frame_of_who_was_left_out_in_pixels():
     doc = build_extras([0.0, 1 / 15, 2 / 15], raw, [7, 8], 100, 200)
     assert doc["fps"] == 15.0
     [e] = doc["extras"]                       # 8 was never seen: nothing to keep
-    assert e["id"] == 7 and e["frames"] == [0, 2]
-    assert e["boxes"] == [[10, 20, 30, 60], [10, 20, 50, 100]]
-    assert e["keypoints"][0][0] == [20.0, 40.0, 0.12]
+    assert set(e) == {"id", "frame_count", "thumb"}
+    assert e["id"] == 7 and e["frame_count"] == 2
     assert e["thumb"] == {"time": 0.133, "box": [0.1, 0.1, 0.5, 0.5]}   # the biggest box
 
 

@@ -743,7 +743,7 @@ def test_reel_preserves_handle_and_public_credit_without_tracking():
 
 
 @pytest.mark.parametrize("path", ["/clips", "/clips/direct", "/clips/link", "/clips/finalize",
-                                  "/clips/finalize/audio", "/jobs/job_x/retry"])
+                                  "/clips/finalize/audio", "/jobs/job_x/retry", "/jobs/job_x/extras/9"])
 def test_preview_gates_gpu_requests_before_prewarming(api, monkeypatch, path):
     import asyncio
     monkeypatch.setenv("STEPWISE_PREVIEW", "1")

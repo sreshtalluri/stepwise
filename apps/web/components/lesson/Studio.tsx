@@ -17,12 +17,14 @@ import { useWakeLock } from "./hooks";
 import { useLeadIn } from "./useLeadIn";
 import { useSteps } from "./useSteps";
 import { Dancers, Stage, ViewTools } from "./Views";
+import { Recovery, useRecovery } from "./Recovery";
 import { StepEditor, Steps } from "./Steps";
 import { Counts, Timeline } from "./Timeline";
 import { bpm, LoopTools, SpeedTools, TimingTools } from "./Timing";
 
 const sheets = {
   steps: "Step by step", edit: "Edit step", views: "Views", dancers: "Choose a dancer",
+  recover: "Find a dancer",
   speed: "Playback speed", loop: "Loop a section", timing: "Counts and timing",
   sound: "Sound", more: "Lesson options", keys: "Controls",
 };
@@ -77,6 +79,9 @@ export default function Studio({ l }: { l: Lesson }) {
   const [forget, setForget] = useState(false);
   const [copied, setCopied] = useState("");
   const sheet = drawer ?? (l.pickerOpen ? "dancers" : null);
+  const recovery = useRecovery(l, sheet === "recover");
+  const missing = () => open("recover");
+  const status = recovery.notice ? <button className="st-job" onClick={missing}>{recovery.notice}</button> : l.status;
   const { number } = lead;
   const current = p.current;
   useWakeLock(l.playing || number !== null);
@@ -88,7 +93,7 @@ export default function Studio({ l }: { l: Lesson }) {
   }
   function open(kind: Sheet) {
     lead.stop();
-    if (kind === "dancers") l.pause();
+    if (kind === "dancers" || kind === "recover") l.pause();
     l.setPickerOpen(false);
     setDrawer(kind);
   }
@@ -168,7 +173,7 @@ export default function Studio({ l }: { l: Lesson }) {
         <Link href="/" className="st-home" aria-label="Stepwise home"><Mark/><span>stepwise</span></Link>
         <div className="st-title">
           <h1 title={l.title}>{l.title}</h1>
-          {l.status ?? <CreditLine l={l}/>}
+          {status ?? <CreditLine l={l}/>}
         </div>
       </div>
       <nav aria-label="Video views" className="st-camera">
@@ -196,7 +201,7 @@ export default function Studio({ l }: { l: Lesson }) {
         <button className="st-icon" aria-label="Lesson options" title="Lesson options" onClick={() => open("more")}><Ellipsis size={23}/></button>
       </div>
     </header>
-    {(l.status || l.credit) && <div className="st-mobile-status">{l.status ?? <CreditLine l={l}/>}</div>}
+    {(status || l.credit) && <div className="st-mobile-status">{status ?? <CreditLine l={l}/>}</div>}
     <div className="st-work">
       <Stage l={l} pinpoint={pinpoint} big={big} move={move} countIn={number} play={play}/>
       <aside className="st-side" aria-label="Practice plan" inert={big || l.phone}>
@@ -262,8 +267,9 @@ export default function Studio({ l }: { l: Lesson }) {
       {sheet === "loop" && <LoopTools l={l} close={close}/>}
       {sheet === "timing" && <TimingTools l={l} close={close}/>}
       {sheet === "sound" && <ClickTools l={l}/>}
-      {sheet === "views" && <ViewTools l={l} close={close} dancers={() => open("dancers")} pinpoint={pinpoint} togglePin={() => setPinpoint(!pinpoint)}/>}
-      {sheet === "dancers" && <Dancers l={l} close={close}/>}
+      {sheet === "views" && <ViewTools l={l} close={close} dancers={() => open("dancers")} missing={missing} pinpoint={pinpoint} togglePin={() => setPinpoint(!pinpoint)}/>}
+      {sheet === "dancers" && <Dancers l={l} close={close} missing={missing}/>}
+      {sheet === "recover" && <Recovery l={l} state={recovery} close={close}/>}
       {sheet === "keys" && <Shortcuts/>}
       {sheet === "more" && <div className="st-fields st-options">
         <div><h3>{l.title}</h3><CreditLine l={l}/>
@@ -274,6 +280,7 @@ export default function Studio({ l }: { l: Lesson }) {
           <button onClick={() => { setBig(!big); close(); }}><Maximize/>{big ? "Exit large view" : "Large view with counts"}</button>
           <button onClick={() => open("steps")}><ListMusic/>Step by step</button>
           <button onClick={() => open("timing")}><AudioLines/>Counts and timing</button>
+          {l.recoverDancer && <button onClick={missing}><Users/>Someone missing?</button>}
           <button onClick={() => { close(); lead.start(); }}><Timer/>Start with a count-in</button>
           <button onClick={() => open("keys")}><Keyboard/>Controls</button>
           {!l.local && <button onClick={share}><Share2/>Copy lesson link</button>}

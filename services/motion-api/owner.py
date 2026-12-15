@@ -103,7 +103,7 @@ def set_count_one(pc: dict, requested_s: float, end_s: float) -> dict:
     # count_one_confidence is how sure the producer is which beat is 1; a person
     # decided it, so 1 -- otherwise the lesson would still call it a guess
     # (apps/web LessonViewer `oneUnsure`) on exactly the clips that were fixed.
-    out.update(count_one_s=new, count_total=max(1, int((end_s - new) // spc) + 1),
+    out.update(count_one_s=new, count_total=max(1, int((end_s - new) / spc) + 1),
                count_one_source="owner", count_one_confidence=1.0)
     if alts:
         out["count_one_alternates"] = alts

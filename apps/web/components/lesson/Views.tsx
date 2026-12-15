@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Check, Clapperboard, FlipVertical2, Hand, Layers, Rotate3D, Footprints, PersonStanding, Users, Scan, ZoomOut } from "lucide-react";
 import SkeletonOverlay from "../SkeletonOverlay";
 import type { Lesson, PanelId } from "../LessonViewer";
-import { dancerBox, firstWellObserved, markerPoint, sideWord } from "../../lib/dancers";
+import { firstWellObserved, markerPoint, pickerBox, sideWord } from "../../lib/dancers";
 import { boundsAt, portraits } from "../../lib/performers";
 import { containFit, sampleIndexAt, type Rect } from "../../lib/motion";
 import { tileGrid } from "../../lib/tiles";
@@ -18,13 +18,14 @@ const names: Record<PanelId, string> = {
 const views: PanelId[] = ["video","back","front","side","top","overlay","hands","feet"];
 const icons = { video: Clapperboard, back: Rotate3D, front: PersonStanding, side: Box, top: Box, overlay: Layers, hands: Hand, feet: Footprints };
 
-export function ViewTools({ l, close, dancers, pinpoint, togglePin }: {
-  l: Lesson; close: () => void; dancers: () => void; pinpoint: boolean; togglePin: () => void;
+export function ViewTools({ l, close, dancers, missing, pinpoint, togglePin }: {
+  l: Lesson; close: () => void; dancers: () => void; missing: () => void; pinpoint: boolean; togglePin: () => void;
 }) {
   const lead = l.cast.routines.find((r) => r.members.includes(l.trackId ?? -1))?.lead;
   const substitute = lead != null && !l.canMesh && l.doc?.persons.some((p) => p.track_id === lead);
   return <div className="st-fields">
     {l.multi && <button className="st-soft" onClick={dancers}><Users size={18}/> Choose a dancer</button>}
+    {!l.multi && l.recoverDancer && <button className="st-soft" onClick={missing}><Users size={18}/> Someone missing?</button>}
     <div className="st-row">
       <button className="st-soft" aria-pressed={l.mirrored} onClick={() => l.setMirrored(!l.mirrored)}><FlipVertical2 size={18}/> Mirror</button>
       {l.multi && <button className="st-soft" aria-pressed={pinpoint} onClick={togglePin}>Mark dancer</button>}
@@ -64,7 +65,7 @@ export function ViewTools({ l, close, dancers, pinpoint, togglePin }: {
 
 /** Request one portrait per performer. One off-screen decoder seeks through
  * the best moments, independently of the lesson playhead. */
-export function Dancers({ l, close }: { l: Lesson; close: () => void }) {
+export function Dancers({ l, close, missing }: { l: Lesson; close: () => void; missing: () => void }) {
   const { doc, detections, cast, mirrored } = l;
   const requests = useMemo(() => {
     const byId = detections ? portraits(detections) : null;
@@ -77,7 +78,7 @@ export function Dancers({ l, close }: { l: Lesson; close: () => void }) {
       const i = doc?.persons.findIndex((p) => p.track_id === id) ?? -1;
       if (!doc || i < 0) return { t: 0, box: null };
       const k = firstWellObserved(doc, i);
-      return { t: doc.sample_times_s[k] ?? 0, box: dancerBox(doc, i, k) };
+      return { t: doc.sample_times_s[k] ?? 0, box: pickerBox(doc, i, k, detections) };
     });
   }, [doc, detections, cast]);
   const shots = useFrameGrabs(l.videoUrl, requests, true);
@@ -107,6 +108,7 @@ export function Dancers({ l, close }: { l: Lesson; close: () => void }) {
       <div className="st-people">{r.members.map(card)}</div>
     </section>)}
     <button className="st-soft" onClick={() => { if (l.trackId != null) l.chooseDancer(l.trackId); close(); }}>Keep current dancer</button>
+    {l.recoverDancer && <button className="st-soft" onClick={missing}>Someone missing?</button>}
   </div>;
 }
 

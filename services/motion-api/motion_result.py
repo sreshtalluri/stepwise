@@ -172,7 +172,7 @@ def _proposed_counts(beats: dict | None, sample_times_s: list) -> dict | None:
     return {
         "count_one_s": count_one_s,
         "seconds_per_count": spc,
-        "count_total": max(1, int((end_s - count_one_s) // spc) + 1),
+        "count_total": max(1, int((end_s - count_one_s) / spc) + 1),
         "confidence": float(beats["confidence"]),
         "bpm": float(beats["bpm"]),
         "alternates": [
