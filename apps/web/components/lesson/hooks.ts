@@ -325,8 +325,12 @@ export function useMetronome(
       const now = ctx.currentTime;
       // With the music on the audio clock, clicks are booked on the same mapping:
       // exact by construction, no lead. Otherwise from the video, with the lead.
-      const clock = clockRef.current?.engaged ? clockRef.current : null;
-      if (!clock && (video.paused || video.seeking)) return;
+      const transport = clockRef.current;
+      const clock = transport?.engaged ? transport : null;
+      // play() clears paused synchronously. A timer tick before the play
+      // event must not sound count 1 on the video clock while the worklet
+      // is still waiting to book the first note. book() ticks us again.
+      if (!clock && (transport?.starting || video.paused || video.seeking)) return;
       const rate = clock ? clock.rate : video.playbackRate;
       const t = clock ? clock.mediaAt(now) : video.currentTime;
       const lead = clock ? 0 : videoLead;

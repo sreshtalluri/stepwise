@@ -44,6 +44,8 @@ export interface AudioClock {
   ctx: AudioContext;
   /** Save the exact requested frame before the browser advances it. */
   preparePlay(video: HTMLVideoElement): void;
+  /** play() has been requested but the browser has yet to deliver play. */
+  readonly starting: boolean;
   /** Music is coming from here right now (else the video's own sound is). */
   engaged: boolean;
   rate: number;
@@ -329,6 +331,7 @@ export function useAudioClock(
         // The tiny poster fragment in frameSource belongs to frame zero.
         if (v === video) requested = v.currentTime <= .0011 ? 0 : v.currentTime;
       },
+      get starting() { return requested != null; },
       engaged: false,
       rate: speedRef.current,
       mediaAt: (at) => mediaAt(map, at),

@@ -15,7 +15,6 @@ const lesson = readFileSync(new URL("../public/sample/side-to-side.json", import
 const interval = .6; // Like the sample's grid, including the downbeat at zero.
 const laps = Number(process.env.STUDIO_AUDIO_LAPS ?? 2);
 assert.ok(Number.isInteger(laps) && laps >= 1 && laps <= 20, "Use 1 to 20 full laps");
-const attacks = 2 * laps + 1;
 
 // A distinct transient every count. Output is a 16-bit mono PCM WAV.
 function pulses() {
@@ -52,6 +51,31 @@ function instrument() {
   };
 }
 
+// Make an otherwise rare event order deterministic. The 25 ms metronome
+// timer is allowed to fire after play() clears paused but before the next
+// task delivers the native play event. Do not disturb the actual timers.
+function earlyTimer() {
+  const start = window.setInterval.bind(window);
+  const clear = window.clearInterval.bind(window);
+  const timers = new Map();
+  window.setInterval = (func, ms, ...args) => {
+    const id = start(func, ms, ...args);
+    if (ms === 25 && typeof func === "function") timers.set(id, () => func(...args));
+    return id;
+  };
+  window.clearInterval = (id) => { timers.delete(id); clear(id); };
+  const media = HTMLMediaElement.prototype;
+  const play = media.play;
+  media.play = function () {
+    const result = play.call(this);
+    if (this.matches(".ls-video") && !this.paused && !this.seeking) {
+      window.raced = timers.size;
+      for (const tick of timers.values()) tick();
+    }
+    return result;
+  };
+}
+
 async function observe() {
   const ctx = window.music.context;
   const code = [
@@ -83,15 +107,16 @@ async function observe() {
   });
 }
 
-function attack(blocks, when, rate) {
+function attack(blocks, when, rate, source) {
   const local = blocks.filter(([time]) => Math.abs(time - when) < .27 / Math.max(1, rate));
   const peak = Math.max(...local.map(([, level]) => level));
-  assert.ok(peak > .01, "Missing audio at " + when);
+  assert.ok(peak > .01, "Missing " + source + " at " + when);
   const thresholdMs = (share) => 1000 * (local.find(([, level]) => level >= share * peak)[0] - when);
   return { half: thresholdMs(.5), faint: thresholdMs(.1), peak };
 }
 
-async function measure(browser, rate, touch) {
+async function measure(browser, rate, touch, race = false) {
+  const attacks = race ? 3 : 2 * laps + 1;
   const context = await browser.newContext({
     baseURL: origin,
     ...(touch ? { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true } : {}),
@@ -112,6 +137,7 @@ async function measure(browser, rate, touch) {
     const press = (name) => page.getByRole("button", { name, exact: typeof name === "string" }).first()[touch ? "tap" : "click"]();
     await page.goto("/lesson/job_audio_qa");
     await page.waitForFunction(() => document.querySelector(".ls-video")?.readyState >= 2);
+    if (race) await page.evaluate(earlyTimer);
     await press("Sound");
     await press("Counts");
     await press("Close");
@@ -121,7 +147,12 @@ async function measure(browser, rate, touch) {
     await page.evaluate(observe);
     await press(/^Loop a section/);
     await press("2");
-    await press("Play loop");
+    if (race) {
+      await press("Close");
+      await page.waitForFunction(() => !document.querySelector(".ls-video").seeking);
+      await press("Play");
+      assert.ok(await page.evaluate(() => window.raced), "No timer ran before the play event");
+    } else await press("Play loop");
     await page.waitForFunction((n) => {
       const log = window.__metronomeLog;
       return log.length >= n && window.music.context.currentTime > log[n-1].when + .25;
@@ -135,8 +166,8 @@ async function measure(browser, rate, touch) {
     for (const [i, click] of clicks.entries()) {
       assert.equal(click.label, 1 + i % 2, "Expected the first click and both loop edges");
       if (i) assert.ok(Math.abs(click.when - clicks[i-1].when - interval / rate) < .008, "Uneven clicks");
-      const song = attack(levels.song, click.when, rate);
-      const tick = attack(levels.click, click.when, rate);
+      const song = attack(levels.song, click.when, rate, "song");
+      const tick = attack(levels.click, click.when, rate, "metronome");
       assert.ok(song.peak > .12, "The first attack was cut off");
       const delta = Math.abs(song.half - tick.half);
       assert.ok(delta < 35, "Audible offset " + JSON.stringify({ song, tick }));
@@ -161,6 +192,9 @@ for (const engine of [chromium, webkit]) {
           entry.diagnostic("Maximum absolute half-peak difference " + worst.toFixed(1)
             + " ms, median faint onset " + median.toFixed(1) + " ms");
         });
+      }
+      if (engine === chromium) {
+        await t.test("timer during play startup", () => measure(browser, 1, false, true));
       }
     } finally {
       await browser.close();
