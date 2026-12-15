@@ -108,10 +108,12 @@ export function Timeline({ l }: { l: Lesson }) {
       <div className="st-line"/>
       {ticks.map((tick) => <i key={tick.n} className="st-tick" data-first={tick.first} style={{ left: tick.left }}/>)}
       <div className="st-played" ref={handle}/>
+      {/* One input event per move. A trailing change can read back a
+          different rounded value while this controlled slider rerenders. */}
       <input aria-label="Video position" type="range" min="0" max={endS} step={0.01}
         value={Math.min(endS, displayTime)} aria-valuetext={clock(displayTime, true)}
         onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); pause(); }}
-        onChange={(e) => l.jump(e.currentTarget.valueAsNumber)}
+        onInput={(e) => l.jump(e.currentTarget.valueAsNumber)}
         onPointerUp={resume} onPointerCancel={resume}/>
       {loopTimes && <>
         <div className="st-selection" style={{left: 100*loopTimes[0]/endS + "%", width: 100*(loopTimes[1]-loopTimes[0])/endS + "%"}}/>

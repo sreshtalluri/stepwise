@@ -139,7 +139,7 @@ export function StepEditor({ l, p, i, close }: { l: Lesson; p: Practice; i: numb
     <label className="st-time"><Clock3 size={16}/>Cut at {clock(l.displayTime, true)}
       <input type="range" aria-label="Cut position" min={s.start} max={s.end} step={0.01}
         value={Math.max(s.start, Math.min(s.end, l.displayTime))}
-        onChange={(e) => { l.pause(); l.jump(Number(e.target.value)); }}/>
+        onInput={(e) => { l.pause(); l.jump(e.currentTarget.valueAsNumber); }}/>
     </label>
     <div className="st-row">
       <button className="st-soft" onClick={() => adjust("split")}><Scissors size={16}/>Split here</button>

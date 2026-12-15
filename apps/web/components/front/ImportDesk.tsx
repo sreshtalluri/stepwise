@@ -91,7 +91,7 @@ function Preview({ src, song, offset, duration }: { src: string; song: string; o
         {playing ? <Pause size={17} fill="currentColor"/> : <Play size={17} fill="currentColor"/>}
       </button>
       <input type="range" aria-label="Preview position" min={0} max={duration} value={time} step={.01}
-        onChange={(e) => { if (clip.current) seekFrame(clip.current, e.target.valueAsNumber); setTime(e.target.valueAsNumber); }}/>
+        onInput={(e) => { if (clip.current) seekFrame(clip.current, e.currentTarget.valueAsNumber); setTime(e.currentTarget.valueAsNumber); }}/>
       <span>{clock(time)} / {clock(duration)}</span>
     </div>
     {issue && <p role="alert">This browser couldn’t preview the soundtrack.</p>}

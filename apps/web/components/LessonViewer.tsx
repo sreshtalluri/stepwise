@@ -307,7 +307,7 @@ function useLesson(
   const loopRef = useRef<[number, number] | null>(null);
   loopRef.current = range;
   const onWrapRef = useRef<(() => void) | null>(null);
-  const { timeRef, meshTimeRef, smoothTimeRef, displayTime } = useVideoClock(video, loopRef, onWrapRef);
+  const { timeRef, meshTimeRef, smoothTimeRef, displayTime, setDisplayTime } = useVideoClock(video, loopRef, onWrapRef);
   const [playing, setPlayingState] = useState(false);
   const playingRef = useRef(false);
   const setPlaying = useCallback((p: boolean) => {
@@ -390,8 +390,11 @@ function useLesson(
       const value = Math.min(Math.max(t, 0), endS);
       seekFrame(video, value);
       timeRef.current = value;
+      // Keep every controlled range on the requested frame while the
+      // decoder is still fetching and hasn't sent its seeked event yet.
+      setDisplayTime(value);
     },
-    [video, endS],
+    [video, endS, setDisplayTime, timeRef],
   );
 
   /**

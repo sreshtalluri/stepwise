@@ -196,6 +196,35 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await press("Done");
     });
 
+    test("first scrub, keyboard, A/B markers and moving a cut while paused", async () => {
+      await visit(sample);
+      await ready(page);
+      const scrub = (name, value) => page.getByRole("slider", { name }).fill(value.toFixed(2));
+      await scrub("Video position", 11.37);
+      await ready(page, 11.37);
+      await page.getByRole("slider", { name: "Video position" }).press("ArrowLeft");
+      await ready(page, 11.36);
+      await press(/^Loop a section/);
+      await scrub("Loop marker position", 2.09);
+      await ready(page, 2.09);
+      await press("Set A");
+      await scrub("Loop marker position", 3.17);
+      await ready(page, 3.17);
+      await press("Set B");
+      await ready(page, 2.09);
+      await press("Close");
+      const edge = async (name) => Number(await page.getByRole("slider", { name }).getAttribute("aria-valuenow"));
+      assert.ok(Math.abs(await edge("Loop start") - 2.09) < .01);
+      assert.ok(Math.abs(await edge("Loop end") - 3.17) < .01);
+      if (mobile) await press(/^Step by step/);
+      await press("Edit step 2");
+      await scrub("Cut position", 1.47);
+      await ready(page, 1.47);
+      await press("Split here");
+      if (mobile) await press(/^Step by step/);
+      await button(page, "Edit step 13").waitFor();
+    });
+
     test("repeated audio-clock wraps, live speed and range changes", async () => {
       await visit(sample + "?sync=1");
       await ready(page);

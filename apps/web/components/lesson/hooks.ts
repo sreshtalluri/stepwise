@@ -187,7 +187,7 @@ export function useVideoClock(
     };
   }, [video, loopRef, onWrapRef, timing]);
 
-  return { timeRef, meshTimeRef, smoothTimeRef, displayTime };
+  return { timeRef, meshTimeRef, smoothTimeRef, displayTime, setDisplayTime };
 }
 
 /**

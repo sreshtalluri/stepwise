@@ -65,7 +65,7 @@ export function LoopTools({ l, close }: Props) {
     <div className="st-row">
       <button className="st-soft" onClick={l.togglePlay} aria-label={l.playing ? "Pause clip" : "Play clip"}>{l.playing ? <Pause size={15}/> : <Play size={15}/>}</button>
       <input aria-label="Loop marker position" type="range" min={0} max={l.endS} value={l.displayTime} step={0.01}
-        onChange={(e) => { l.pause(); l.jump(e.target.valueAsNumber); }}/>
+        onInput={(e) => { l.pause(); l.jump(e.currentTarget.valueAsNumber); }}/>
       <span>{clock(l.displayTime,true)}</span>
     </div>
     <div className="st-row">
