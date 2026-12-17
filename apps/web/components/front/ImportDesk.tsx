@@ -158,6 +158,10 @@ export default function ImportDesk({ compact = false }: { compact?: boolean }) {
   const issue = invalidFile || (invalidSong ? song!.size > MAX_AUDIO_BYTES ? copy.errors.audioTooLarge : "Choose a music start time inside the video." : "");
   useEffect(() => {
     setInvite(inviteForTab());
+    // A paste into the server-rendered input may precede React's listeners.
+    // Adopt the visible value so the submit button and the field agree.
+    const pasted = linkInput.current?.value;
+    if (pasted) setLink(pasted);
     return () => cancel.current?.abort();
   },[]);
   useEffect(() => {

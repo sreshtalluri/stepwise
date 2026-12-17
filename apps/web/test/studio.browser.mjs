@@ -556,6 +556,27 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("practice.wav")), false);
     });
 
+    test("a link pasted while the app scripts load is ready to submit", async () => {
+      let resume;
+      const scripts = new Promise(resolve => { resume = resolve; });
+      await page.route("**/_next/static/**/*.js*", async route => {
+        await scripts;
+        await route.continue();
+      });
+      const url = "https://youtu.be/M7lc1UVf-VE";
+      const input = page.getByPlaceholder("Paste a video link").first();
+      try {
+        await page.goto("/upload", { waitUntil: "commit" });
+        await input.fill(url);
+        assert.ok(await button(page, "Use video link").isDisabled());
+      } finally {
+        resume();
+      }
+      await page.waitForLoadState("load");
+      await press("Use video link");
+      assert.equal(await page.getByRole("link", { name: "Practice with YouTube" }).getAttribute("href"), "/watch/M7lc1UVf-VE");
+    });
+
     test("Shorts embed, supported speeds, tap tempo, repeat and file fallback", async () => {
       await page.addInitScript(installPlayer);
       await page.route("https://www.youtube-nocookie.com/**", r => r.fulfill({ contentType: "text/html", body: "<html></html>" }));
