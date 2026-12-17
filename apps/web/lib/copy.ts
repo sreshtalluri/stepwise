@@ -35,8 +35,8 @@ export const marketing = {
     body: "As a dancer turns away, the tracked movement lets you explore an estimated 3D view. Use the video to check the details.",
   },
   tips: "Choose a continuous shot that shows the dancers from head to toe. A clear beat helps with timing. Full lessons can show 3D for up to six routines. If an import fails, try a video file.",
-  preview: "In this test preview, full cloud lessons require an invite. Practice with a file on this device for tempo, loops and speed controls. You can also set counts by hand in the YouTube player.",
-  invite: "Link imports require an invite. Choose a video file to make a lesson, or practice on your device. You can also set counts by hand in the YouTube player.",
+  preview: "Full cloud lessons require an invite in this preview. Without one, practice with a file on this device or set counts by hand in the YouTube or TikTok player.",
+  invite: "Link imports require an invite. Choose a video file to make a lesson or practice on your device. You can also set counts by hand in the YouTube or TikTok player.",
   storage: "On-device practice keeps the video in this tab. Cloud processing sends your video and any added audio to Stepwise. Anyone with the lesson link can open it or request its removal. This browser saves your progress.",
 };
 
@@ -655,7 +655,7 @@ export const privacy = {
       heading: "Practicing without an upload",
       items: [
         "Practice on this device uses your browser to play a file and estimate its tempo. The video and any added music stay in this tab. A short file identifier lets you reuse timing and notes when you choose the same file again.",
-        "Practice with YouTube loads a player from YouTube. Your browser connects directly to YouTube when you open it. Stepwise saves your manual count settings in this browser.",
+        "Practice with YouTube or TikTok opens that platform’s player. Your browser connects to the platform when you choose it. For a short TikTok link, the browser first asks TikTok for the post number. Stepwise saves your manual counts in this browser.",
       ],
     },
     {

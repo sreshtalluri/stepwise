@@ -12,6 +12,10 @@ and [validation notes](docs/studio/VALIDATION.md).
 - Choose a local video for on-device practice to keep it on that device. This
   path works independently of preview cloud access. On mobile, use the browser's
   file picker and keep the page open while practicing.
+- Paste a public TikTok or YouTube link and choose **Practice with TikTok** or
+  **Practice with YouTube** to use the site's own player without an invite.
+  Tap the tempo, set count 1 and repeat a section. If playback is restricted
+  or you need precise slow motion, use a video file you have permission to use.
 - For a cloud lesson, choose a clip up to 180 seconds or paste a supported link.
   Enter the trial invite code. Cloud processing proposes counts, suggests
   steps from movement and groups dancers by routine. It reconstructs up to

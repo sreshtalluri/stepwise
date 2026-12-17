@@ -6,13 +6,41 @@ import Link from "next/link";
 import { ArrowRight, Check, ChevronRight, Clapperboard, FileVideo, Link2, LoaderCircle, Music2, Pause, Play, Upload, X } from "lucide-react";
 import { inviteForTab, preview } from "../../lib/preview";
 import { recordOpened } from "../../lib/myLessons";
-import { clipLink } from "../../lib/clipLink";
+import { clipLink, tikTokPost } from "../../lib/clipLink";
 import { marketing, upload as copy } from "../../lib/copy";
 import { setLocalInput } from "../../lib/localLesson";
 import { MAX_AUDIO_BYTES, MAX_DIRECT_BYTES, MAX_SECONDS, submitFile, submitLink } from "../../lib/submit";
 import { clock } from "../../lib/transport";
 import { frameSource, probeVideo, seekFrame, type VideoInfo } from "../../lib/video";
 import "./import.css";
+
+function TikTokOption({ url, id }: { url: string; id?: string }) {
+  const router = useRouter();
+  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => { request.current?.abort(); request.current = null; }, []);
+  async function resolve() {
+    if (request.current) return;
+    setState("loading");
+    const controller = request.current = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
+    const post = await tikTokPost(url, controller.signal).catch(() => null);
+    clearTimeout(timeout);
+    if (request.current !== controller) return;
+    request.current = null;
+    if (post) router.push("/watch/tiktok/" + post);
+    else setState("error");
+  }
+  const label = <><Play size={17}/> Practice with TikTok<ChevronRight size={18}/></>;
+  return <div className="im-basic">
+    {id ? <Link href={"/watch/tiktok/" + id} prefetch={false}>{label}</Link> :
+      <button type="button" disabled={state === "loading"} onClick={resolve}>
+        {state === "loading" ? "Opening TikTok…" : label}
+      </button>}
+    {state === "error" ? <p role="alert">TikTok couldn’t open this short link. Paste the full video URL or choose a file.</p> :
+      <p>Use TikTok’s player with manual counts and approximate loops. Connects to TikTok. No invite needed.</p>}
+  </div>;
+}
 
 function useUrl(file: File | null) {
   const [src,setSrc] = useState("");
@@ -276,6 +304,7 @@ export default function ImportDesk({ compact = false }: { compact?: boolean }) {
         <p>Keep your file here. {file && file.size > 64*1024*1024 && !song ? "Tap the beat" : "Check the estimated tempo"}, loop counts and change speed. No invite or upload.</p>
       </div>}
       {mode==="link" && <>
+        {source?.platform === "TikTok" && <TikTokOption key={source.url} url={source.url} id={source.tiktok}/>}
         {source?.youtube && <div className="im-basic">
           <Link href={"/watch/"+source.youtube} prefetch={false}><Play size={17}/> Practice with YouTube<ChevronRight size={18}/></Link>
           <p>Use the YouTube player with manual counts and loops. Opens YouTube’s embed. No invite needed.</p>

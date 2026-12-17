@@ -2,6 +2,26 @@ export interface ClipLink {
   platform: "TikTok" | "YouTube" | "Instagram";
   url: string;
   youtube?: string;
+  tiktok?: string;
+}
+
+// Post IDs are larger than Number.MAX_SAFE_INTEGER. Keep every digit.
+export const isTikTokPost = (id: unknown): id is string =>
+  typeof id === "string" && /^[0-9]{6,22}$/.test(id);
+
+/** Short share links do not include a post number. On explicit request,
+ * ask TikTok for metadata. Never render the HTML returned by oEmbed. */
+export async function tikTokPost(url: string, signal: AbortSignal): Promise<string | null> {
+  const post = clipLink(url);
+  if (post?.platform !== "TikTok") return null;
+  if (post.tiktok) return post.tiktok;
+  const result = await fetch("https://www.tiktok.com/oembed?url=" + encodeURIComponent(post.url), {
+    credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", redirect: "error", signal,
+  });
+  if (!result.ok) return null;
+  const data = await result.json();
+  return data?.type === "video" && data.provider_name === "TikTok" &&
+    isTikTokPost(data.embed_product_id) ? data.embed_product_id : null;
 }
 
 /** Mobile share sheets can include a caption. Keep only a single public
@@ -30,7 +50,8 @@ export function clipLink(text: string): ClipLink | null {
       !/\/audio\/?$/.test(path)) return {platform:"Instagram",url:"https://www.instagram.com"+path};
   if ((["vm.tiktok.com","vt.tiktok.com"].includes(host) && /^\/[\w-]+\/?$/.test(path)) ||
       (["www.tiktok.com","m.tiktok.com","tiktok.com"].includes(host) && /^\/(?:t\/[\w-]+|(?:@[\w.-]+|share)\/video\/\d+|embed\/\d+)\/?$/.test(path))) {
-    return {platform:"TikTok",url:"https://"+host+path};
+    const post = path.match(/\/(?:video|embed)\/(\d+)\/?$/)?.[1];
+    return {platform:"TikTok",url:"https://"+host+path, ...(isTikTokPost(post) ? { tiktok: post } : {})};
   }
   return null;
 }

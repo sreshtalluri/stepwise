@@ -15,6 +15,14 @@ permission to use. Anyone with a lesson link can open it or request removal.
 - On mobile, choose a file in the browser to practice on the device without
   uploading it. Keep the tab open during practice. The sample is also available
   without an invite or cloud access.
+- To try a link without an invite, paste a public TikTok or YouTube link and
+  choose the platform's player. This connects your browser to the provider.
+  Tap play in the video, then tap at least three beats. Pause at a downbeat
+  and choose **Set 1 here**. If the next bar feels like the start, choose
+  **Swap 1 and 5**. Use **Set A** and **Set B** to loop. Timing is approximate.
+  YouTube offers video-specific speeds. For TikTok slow motion, use a file.
+  These players use manual counts. Automatic cloud analysis requires a full
+  lesson with a supported import or a file.
 - Temporary cloud access expires. Check `/api/health` for the current
   `preview_until` timestamp instead of relying on a date in this guide. Renew
   access before expiry if more cloud testing is needed. Expiry leaves existing

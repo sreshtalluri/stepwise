@@ -580,8 +580,138 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await press("Clear loop");
       await press("Next beat");
       assert.ok(Math.abs(await page.evaluate(() => window.player.time) - 2.8) < .001);
+      await press("Next eight");
+      assert.ok(Math.abs(await page.evaluate(() => window.player.time) - 5.8) < .001);
+      await page.locator('.watch-count button:first-child[aria-current="true"]').waitFor();
+      await press("Loop this 8");
+      await page.evaluate(() => { window.player.time = 10.61; });
+      await page.waitForFunction(() => Math.abs(window.player.time - 5.8) < .001 && window.player.state === 1);
+      await press("Previous eight");
+      assert.ok(Math.abs(await page.evaluate(() => window.player.time) - 1) < .001);
+      await button(page, "Set A").waitFor();
+      await page.setViewportSize({ width: 320, height: 568 });
+      await layout(page);
+      await page.setViewportSize({ width: 568, height: 320 });
+      await layout(page);
       await page.evaluate(() => window.player.events.onError());
       assert.equal(await page.getByRole("alert").getByRole("link").getAttribute("href"), "/upload");
+    });
+
+    test("TikTok short link, native start, beat stepping, loop and unavailable media", async () => {
+      const id = "7012345678901234567";
+      let resolutions = 0;
+      let embeds = 0;
+      await page.route("https://www.tiktok.com/oembed?*", r => {
+        resolutions++;
+        assert.equal(new URL(r.request().url()).searchParams.get("url"), "https://vm.tiktok.com/Abcd123/");
+        return r.fulfill({ headers: { "Access-Control-Allow-Origin": "*" },
+          json: { provider_name: "TikTok", type: "video", embed_product_id: id } });
+      });
+      // The cross-origin child runs the documented event protocol. It only
+      // starts sending messages once its own Play control has been used.
+      await page.route("https://www.tiktok.com/player/v1/**", r => {
+        embeds++;
+        const url = new URL(r.request().url());
+        assert.equal(url.pathname, "/player/v1/" + id);
+        assert.equal(url.searchParams.get("autoplay"), "0");
+        return r.fulfill({ contentType: "text/html", body: `<!doctype html>
+          <button onclick="start()">Play video</button><script>
+          const origin = new URL(document.referrer).origin;
+          window.log = [];
+          window.send = (type, value) => parent.postMessage({ "x-tiktok-player": true, type, value }, origin);
+          function start() {
+            send("onPlayerReady");
+            send("onStateChange", 2);
+            send("onCurrentTime", { currentTime: 1.25, duration: 15 });
+          }
+          addEventListener("message", e => {
+            if (e.origin !== origin || e.source !== parent || !e.data?.["x-tiktok-player"]) return;
+            const {type, value} = e.data;
+            window.log.push([type, value]);
+            if (type === "seekTo") send("onCurrentTime", {currentTime: value, duration: 15});
+            else if (type === "play" || type === "pause") send("onStateChange", type === "play" ? 1 : 2);
+          });
+          </script>` });
+      });
+      await visit("/upload");
+      await page.getByPlaceholder("Paste a video link").first().fill("New dance! https://vm.tiktok.com/Abcd123/?user=ignored");
+      await press("Use video link");
+      assert.equal(embeds + resolutions, 0);
+      await press("Practice with TikTok");
+      await page.waitForURL("**/watch/tiktok/" + id);
+      assert.equal(resolutions, 1);
+      await page.getByText(/Tap play in the TikTok video/).waitFor();
+      assert.ok(await button(page, "Next beat").isDisabled());
+      assert.equal(await page.getByRole("combobox").count(), 0);
+      const frame = page.frameLocator("iframe");
+      await frame.getByRole("button", { name: "Play video" }).click();
+      await press("Set 1 here");
+      await press("Swap 1 and 5");
+      await press("Swap 1 and 5");
+      await press("Next beat");
+      const child = page.frames().find(f => f.url().includes("tiktok.com/player/"));
+      const sought = target => child.waitForFunction(t => window.log.some(([k,v]) => k === "seekTo" && Math.abs(v - t) < .01), target);
+      await sought(1.75);
+      await press("Set A");
+      await press("Next beat");
+      await sought(2.25);
+      await press("Set B");
+      await button(page, "Pause").waitFor();
+      await child.evaluate(() => send("onCurrentTime", { currentTime: 2.3, duration: 15 }));
+      await child.waitForFunction(() => window.log.filter(([k,v]) => k === "seekTo" && Math.abs(v - 1.75) < .01).length >= 3);
+      await press("Pause");
+      await press("Clear loop");
+      await layout(page);
+      await page.setViewportSize({ width: 568, height: 320 });
+      await layout(page);
+      await child.evaluate(() => send("onPlayerError", {errorCode: 3001, errorType: "PLAYBACK_ERROR"}));
+      assert.equal(await page.getByRole("alert").getByRole("link").getAttribute("href"), "/upload");
+      await press("Retry player");
+      await frame.getByRole("button", { name: "Play video" }).click();
+      await button(page, "Swap 1 and 5").waitFor();
+      assert.equal(await page.locator(".watch-panel").getByRole("alert").count(), 0);
+      assert.ok(await button(page, "Next beat").isEnabled());
+      await press("Previous eight");
+      await page.waitForFunction(() => document.querySelector('[aria-label="Previous eight"]').disabled);
+      await press("Loop this 8");
+      await button(page, "Pause").waitFor();
+      await press("Clear loop");
+    });
+
+    test("TikTok metadata rejection, direct link and a blank frame that recovers", async () => {
+      let lookups = 0;
+      const id = "7023456789012345678";
+      await page.route("https://www.tiktok.com/**", r => {
+        const url = new URL(r.request().url());
+        if (url.pathname === "/oembed") {
+          lookups++;
+          return r.fulfill({ headers: { "Access-Control-Allow-Origin": "*" },
+            json: { provider_name: "TikTok", type: "video", embed_product_id: "../" + id, html: "<button>Injected</button>" } });
+        }
+        assert.equal(url.pathname, "/player/v1/" + id);
+        return r.fulfill({ contentType: "text/html", body: "<!doctype html><body></body>" });
+      });
+      await visit("/upload");
+      const input = page.getByPlaceholder("Paste a video link").first();
+      await input.fill("https://vt.tiktok.com/Abcd123/");
+      await press("Use video link");
+      await press("Practice with TikTok");
+      await page.getByText(/couldn’t open this short link/).waitFor();
+      assert.equal(await button(page, "Injected").count(), 0);
+      await press("Edit");
+      await input.fill("https://www.tiktok.com/@author/video/" + id);
+      await press("Use video link");
+      await page.getByRole("link", {name: "Practice with TikTok"}).first().click();
+      await page.waitForURL("**/watch/tiktok/" + id);
+      await button(page, "Retry player").waitFor({ timeout: 21000 });
+      assert.equal(lookups, 1);
+      assert.equal(await page.getByRole("link", {name: "Choose another link or a file"}).getAttribute("href"), "/upload");
+      await layout(page);
+      const child = page.frames().find(f => f.url().includes("tiktok.com/player/"));
+      await child.evaluate(() => parent.postMessage({ "x-tiktok-player": true, type: "onCurrentTime",
+        value: {currentTime: 0, duration: 15} }, new URL(document.referrer).origin));
+      await button(page, "Retry player").waitFor({ state: "hidden" });
+      assert.ok(await button(page, "Next beat").isEnabled());
     });
 
     test("WCAG checks on the main pages and practice dialogs", { timeout: 120000 }, async () => {

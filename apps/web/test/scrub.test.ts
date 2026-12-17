@@ -4,6 +4,10 @@ import assert from "node:assert/strict";
 import { scrub, scrubText } from "../lib/scrub";
 
 const ORIGIN = "https://stepwise.example";
+test("player routes keep the provider but drop the source video ID", () => {
+  assert.equal(scrubText(ORIGIN + "/watch/tiktok/7301234567890123456?share=1", ORIGIN), ORIGIN + "/watch/tiktok/[id]");
+  assert.equal(scrubText("/watch/1234-abC_89", ORIGIN), "/watch/[id]");
+});
 const TIKTOK = "https://www.tiktok.com/@some.dancer/video/7301234567890123456?lang=en";
 const PRESIGNED =
   "https://acct.r2.cloudflarestorage.com/stepwise/a.glb?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIA123";

@@ -26,6 +26,8 @@ export function scrubText(s: string, ownOrigin?: string): string {
         : "[url]",
     )
     .replace(SCHEMELESS_LINK, "[url]")
+    // The player path itself contains the original, public post ID.
+    .replace(/(\/watch\/(?:tiktok\/)?)[\w-]{6,}/g, "$1[id]")
     .replace(SOURCE_KEY, "$1:[id]")
     .replace(EMAIL, "[email]")
     .replace(HANDLE, "[handle]");
