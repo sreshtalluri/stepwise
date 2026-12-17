@@ -2,6 +2,10 @@
 
 This branch starts at `20a7df8`. Main stays live for comparison. A replacement decision comes after testing the preview.
 
+The six implementation stages below are available in the [isolated preview](PREVIEW.md).
+The branch also incorporates main through `2fa0f1b`, including recovery for missed dancers.
+Review the [measurements, known limits and comparison checklist](VALIDATION.md) before deciding on a release.
+
 ## What works already
 
 The deployed architecture separates an OpenNext Worker from an origin-keyed FastAPI job service, RTMO and ByteTrack, SAM 3D Body, CPU beat inference and GLB export. The viewer uses one Web Audio clock, a muted video follower, synchronized camera views, crops and a count grid with local edits. Preserve those strengths, the ability to practise without an account, source credits, takedown checks, and older lessons.

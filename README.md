@@ -1,49 +1,39 @@
 # stepwise
 
-Upload a short one-camera dance clip and get the dancer back as a 3D body you
-can orbit, mirror, slow down and step through count by count, next to the
-original video.
+This checkout is the `codex/practice-studio` trial. The [live app](https://stepwise.sreshta-talluri.workers.dev)
+remains available for comparison. The [preview](https://stepwise-studio.sreshta-talluri.workers.dev) has its own
+Worker, Modal staging environment, storage and quota. See the [preview guide](docs/studio/PREVIEW.md)
+and [validation notes](docs/studio/VALIDATION.md).
 
-Deployed at <https://stepwise.sreshta-talluri.workers.dev> (no custom domain
-yet). Adding a video file works for anyone. Pasting a TikTok or YouTube link
-needs an invite code.
+## Try it
 
-## Demo
+- On a phone or computer, open the [sample lesson](https://stepwise-studio.sreshta-talluri.workers.dev/lesson/side-to-side). It
+  plays in the browser and does not need an account or cloud job.
+- Choose a local video for on-device practice to keep it on that device. This
+  path works independently of preview cloud access. On mobile, use the browser's
+  file picker and keep the page open while practicing.
+- For a cloud lesson, choose a clip up to 180 seconds or paste a supported link.
+  Enter the trial invite code. Cloud processing proposes counts, suggests
+  steps from movement and groups dancers by routine. It reconstructs up to
+  six different routines in 3D. You can also select individual dancers in the
+  video and ask to include a missed dancer. Anyone with a lesson link can open it.
 
-> **TODO:** demo GIF or video goes here. No dancer has given permission yet for
-> a public demo clip (`evaluation/clips.yaml`, entry `demo-public`), so there
-> is nothing to show here yet.
+## Compare the trial
 
-## How it works
+Use the same rights-cleared clip on the live app and preview, with the same
+device, orientation and playback setup. Compare time to usable controls and
+time to finished 3D separately. Check routine selection, count 1, loop and
+speed controls, dancer views and how much correction each lesson needs. Follow
+the [comparison protocol](docs/studio/PLAN.md#comparison-protocol) and record
+results and limits in the [validation notes](docs/studio/VALIDATION.md).
 
-```
-clip ─► RTMO detection + ByteTrack ─► track hygiene ─► SAM 3D Body, per frame (L40S)
-                                                              │
-       GLB per dancer (pymomentum) ◄─ Kalman smoothing ◄─ bone constraints
-                                                              
-audio ─► Beat This! beats ─► least-squares beat grid ─► kick rule picks count 1
-```
+## System overview
 
-1. **Detect and track.** RTMO (Apache-2.0, via rtmlib) finds people in frames
-   sampled at 15 fps, and ByteTrack links them across frames. Track hygiene
-   then merges split or duplicate tracks and drops blips and mirror
-   reflections, before any GPU time is spent.
-2. **Reconstruct.** Meta's SAM 3D Body runs on each frame on a Modal L40S and
-   returns a 3D body for every tracked dancer.
-3. **Clean up.** Each dancer's bone lengths are held constant for the whole
-   clip, then every joint goes through a Kalman filter.
-4. **Export.** One GLB per dancer, written by pymomentum on a CPU container,
-   plus a `MotionResult` JSON (schema in `packages/motion-contract/`).
-5. **Counts.** Beat This! finds the beats, a least-squares fit lays a steady
-   grid through them, and a kick-drum rule picks count 1. This runs on CPU in
-   parallel with the GPU work (`packages/beat-detect/`). The lesson shows a
-   count as a proposal, and the dancer can tap it in by hand instead.
-
-**Limits.** A single camera sees one side of a dancer. The pipeline tracks the
-body through turns, so you can orbit round and see what the arms were doing
-with the back to the camera. It does not invent what it never saw: parts
-hidden by another dancer or outside the frame are marked uncertain or absent
-and drawn that way (`docs/DESIGN.md` §7h).
+The app turns a one-camera dance clip into a practice view alongside the
+original video. The preview combines a synchronized player, video practice,
+count and loop editing, and optional 3D reconstruction. A single camera cannot
+reliably recover body parts hidden by another dancer or outside the frame.
+The 3D view is an estimate (`docs/DESIGN.md` §7h).
 
 ## Architecture
 
@@ -52,7 +42,7 @@ and drawn that way (`docs/DESIGN.md` §7h).
 | Job API | FastAPI on Modal (`services/motion-api/api.py`). Answers only the frontend Worker, rate-limited per IP |
 | GPU worker | Modal L40S, one container per job. Models load once per container |
 | Export and beat tracking | Modal CPU containers |
-| Job state | Postgres on Neon |
+| Job state | Postgres on Neon in production, isolated Modal storage in the trial |
 | Assets (video, GLB, MotionResult) | Cloudflare R2, served through presigned URLs |
 | Frontend | Next.js + React Three Fiber (`apps/web/`), on a Cloudflare Worker via OpenNext |
 | Errors | Sentry, backend and browser |
@@ -61,7 +51,10 @@ and drawn that way (`docs/DESIGN.md` §7h).
 
 `docs/DEPLOYMENT.md` records what is deployed, how to deploy it and the runbook.
 
-## Measured performance
+## Original production measurements
+
+The figures below describe the earlier production pipeline and small historical
+samples. See the [validation notes](docs/studio/VALIDATION.md) for the current trial.
 
 These numbers come from `docs/research/pipeline-latency.md` and the commit
 messages cited. The samples are small, so read them as a few real runs and not

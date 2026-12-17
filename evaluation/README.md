@@ -97,3 +97,14 @@ roles, and a clip with hard cuts. A system that confidently mangles these is
 worse than one that declines them.
 
 One **demo** clip for the public landing page, which needs real permission.
+
+## Crowd regression
+
+Run [measure_groups.py](measure_groups.py) in the motion detector's Python environment with FFmpeg on the path. This needs local copies of `solo-01.mp4`, `solo-02.mp4` and `group-synced-01.mp4` and the RTMO-m checkpoint used by the service. The CPU run used rtmlib 0.0.16, onnxruntime 1.32.0 and bytetracker 0.3.2.
+
+```sh
+python evaluation/measure_groups.py "$HOME/.stepwise-clips" \
+  "$HOME"/.cache/rtmlib/hub/checkpoints/rtmo-m_*.onnx
+```
+
+Each case uses ten seconds at 15 fps. Three scenes use a 3 × 3 grid of tiles. One has eight moving copies and one static person. Another gives half of the moving tiles different choreography. The third has only stationary poses. A fourth scene lines up four copies of a real duet. Small exposure and timing differences between copies test grouping across a slight delay. The test checks membership by screen position and ignores which dancer was chosen to lead. It exits with a failure if a routine has the wrong members or the detector returns no tracks. No videos are written or uploaded. These constructed scenes leave natural crowds, moving cameras and serious occlusions for separate review.

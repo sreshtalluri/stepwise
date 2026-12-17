@@ -1,17 +1,32 @@
 # Isolated practice preview
 
-The [test site](https://stepwise-studio.sreshta-talluri.workers.dev) has a different Worker, Worker secret, Modal environment, storage bucket, jobs, quota and deployment from the live site. The regular app remains available for comparison. Local practice and the built-in sample need no cloud processing. For cloud tests, use your existing invite code. Only send clips and music you have permission to use. Links to processed lessons are private by possession. Anyone with the URL can open the lesson or request removal.
+The [test site](https://stepwise-studio.sreshta-talluri.workers.dev) uses a
+separate Worker, Modal staging environment, storage bucket, jobs and quota.
+Keep all trial jobs in Modal staging. The live site and its services stay
+untouched. The built-in sample and on-device practice need no cloud processing.
+Cloud lessons require an invite code. Only upload clips and music you have
+permission to use. Anyone with a lesson link can open it or request removal.
 
-## Boundaries
+## Trial behavior
 
-- The Worker uses `wrangler.studio.jsonc`. Do not use the production deploy script for a preview. The preview build sets `NEXT_PUBLIC_STUDIO_PREVIEW=1` and omits production error reporting and analytics credentials.
-- The API uses the Modal environment `staging`. It mounts **only the model weights** from main, read-only. Uploads, evaluation clips, job status, handoffs, results, quarantine and secrets stay in staging. Jobs use the Volume backend. A Modal dictionary reserves up to 12 new dispatches per UTC day across replicas. One L40S at most, scale to zero. Single-dancer frames are batched in eights in this trial.
-- The dedicated private R2 bucket is `stepwise-studio`. Its [CORS rules](preview-cors.json) allow the preview and the local test port. Incoming uploads expire after one day. A [Cloudflare temporary credential](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/) grants object access to this bucket alone. The key used to sign it remains on the deploy machine. The [maximum duration](https://developers.cloudflare.com/api/r2/temporary-credentials/methods/create/) is seven days. The API stops new jobs an hour earlier. Its public `/api/health` response gives the exact `preview_until` Unix timestamp. To test for longer, renew before expiry. The sample and local practice remain available independently.
-- There is no scheduled sweeper in the preview. Remove trial lessons when finished. Access expiry by itself does **not** delete uploaded media. Renew if necessary to perform removal. When retiring a preview, verify removal including the R2 copies, then stop staging and remove the separate Worker. Preserve any required quarantine through the project's existing process.
+- Clips can be up to 180 seconds. The detector groups dancers by routine.
+  Up to six routine leads get an automatic 3D model. The other active dancers
+  are selectable in the video. Missing-dancer recovery is opt in.
+- On mobile, choose a file in the browser to practice on the device without
+  uploading it. Keep the tab open during practice. The sample is also available
+  without an invite or cloud access.
+- Temporary cloud access expires. Check `/api/health` for the current
+  `preview_until` timestamp instead of relying on a date in this guide. Renew
+  access before expiry if more cloud testing is needed. Expiry leaves existing
+  uploads in storage. Remove trial lessons when finished. Renew expired storage
+  access to ensure deletion includes the media objects, then verify the result.
 
-## Renew and deploy staging
+## Build and deploy staging
 
-These are manual commands from the repository root. Use the existing local secret files with tracing disabled. The two dedicated origin secrets must match. The operator's Cloudflare credentials stay out of Modal and the web build.
+Run these commands from the repository root. They deploy the API only to Modal
+staging and the web app only to its isolated preview Worker. Use existing local
+secret files with tracing disabled. Do not put secrets in this guide or build
+environment.
 
 ```sh
 set -a
@@ -21,17 +36,41 @@ python tools/renew_preview.py
 (cd services/motion-api && MODAL_ENVIRONMENT=staging modal deploy --env=staging modal_app.py)
 ```
 
-Check that the reported staging web endpoint matches the preview config including any regional suffix. A static build needs the public preview flag and URL.
+Check the returned expiry after deployment.
+
+```sh
+curl -fsS https://stepwise-studio.sreshta-talluri.workers.dev/api/health
+```
+
+If `preview_until` still shows the old date, a warm process may have retained
+the previous environment. Check `modal container list --env=staging`. Allow
+active work to finish. Only retire a confirmed old staging container for
+`stepwise-motion` using `modal container stop --graceful` with its ID.
+Verify the new timestamp before inviting testers.
+
+Build the preview app with its public preview flag and URL, then inspect the
+dry run before deploying the isolated Worker.
 
 ```sh
 cd apps/web
 NEXT_PUBLIC_STUDIO_PREVIEW=1 \
-  NEXT_PUBLIC_SITE_URL=https://stepwise-studio.sreshta-talluri.workers.dev npm run cf:build
-npx wrangler deploy --config wrangler.studio.jsonc
+  NEXT_PUBLIC_SITE_URL=https://stepwise-studio.sreshta-talluri.workers.dev \
+  NEXT_TELEMETRY_DISABLED=1 npm run cf:build
+npx wrangler deploy --config wrangler.studio.jsonc --no-autoconfig --dry-run
+npx wrangler deploy --config wrangler.studio.jsonc --no-autoconfig \
+  --secrets-file "$HOME/.stepwise-secrets/studio-origin.env"
 ```
 
-When rotating the preview origin key, provision `stepwise-origin` in **staging** and `STEPWISE_ORIGIN_KEY` on the **stepwise-studio** Worker. Keep `stepwise-invite` in staging. No production database, Sentry, owner, analytics or downloader credentials are needed.
+When rotating the preview origin key, provision `stepwise-origin` in Modal
+staging and `STEPWISE_ORIGIN_KEY` on the `stepwise-studio` Worker. Keep
+`stepwise-invite` in staging. Do not use production credentials or deploy
+scripts.
 
 ## Compare
 
-Use [the comparison protocol](PLAN.md#comparison-protocol). Check the video and audio range responses, selected routine, musical 1 and 5, the final beat, pause, loop wrapping, speed changes, rotation and back view separately. Test removal last. See the [model adapter guide](../../packages/beat-detect/README.md) for evaluating a different count model.
+Follow the [comparison protocol](PLAN.md#comparison-protocol). Use the same
+rights-cleared clip and device on both sites. Check time to usable controls and
+time to finished 3D separately. Compare routine selection, count 1 and 5, the
+final beat, pause, loop wrapping, speed changes, rotation and back view. Check
+video and audio range responses, then test removal. See [validation notes](VALIDATION.md)
+for recorded outcomes and limits.
