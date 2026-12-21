@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startingStructure, timeOfCount } from "../../../packages/navigation/src/core";
-import { measureMotion, sections, stepAt, stepRange, suggestSteps, type MotionFrame } from "./practicePlan";
+import { lateMovementJump, measureMotion, sections, stepAt, stepRange, suggestSteps, type MotionFrame } from "./practicePlan";
 import { castOf, portraits } from "./performers";
 import { blankBook, editCut, editedSteps, stepKey } from "./notebook";
 import type { Detections } from "./flow";
@@ -52,6 +52,40 @@ test("cues need observed points, and timing uses a variable pulse", () => {
   assert.equal(stepRange(grid, { ...steps[0], start: 0.25, end: 0.5 }), "Count 1&");
   const empty = { dancers: [{ id: 1, points: Array(20).fill(null) }], times: moves(20).map((f) => f.t), fps: 15, width: 200, height: 400 };
   assert.deepEqual(measureMotion(empty, 1), []);
+});
+
+test("jump to a late entrance after sustained motion, whether waiting or absent", () => {
+  function detection(fps: number, start: number, end: number, absent = false, rests = false): Detections {
+    const times = Array.from({ length: 15 * fps }, (_, i) => i / fps);
+    const rest: [number, number][] = [
+      [.5, .12], [.48, .11], [.52, .11], [.46, .12], [.54, .12],
+      [.44, .24], [.56, .24], [.42, .36], [.58, .36], [.41, .49], [.59, .49],
+      [.46, .4], [.54, .4], [.46, .62], [.54, .62], [.46, .84], [.54, .84],
+    ];
+    const points = times.map((t) => {
+      if (absent && t < start) return null;
+      const elapsed = t - start;
+      const pause = rests && elapsed >= 1 && elapsed < 2;
+      const move = t >= start && t < end && !pause ? .1 * Math.sin(5 * elapsed) : 0;
+      return rest.map(([x, y], j): [number, number] =>
+        [x + ([7, 9, 13, 15].includes(j) ? move : [8, 10, 14, 16].includes(j) ? -move : 0), y]);
+    });
+    return { times, dancers: [{ id: 1, points }], fps, width: 768, height: 960 };
+  }
+  for (const fps of [10, 15, 60]) {
+    for (const absent of [false, true]) {
+      const t = lateMovementJump(detection(fps, 7, 15, absent), 1);
+      assert.ok(t != null && t > 6.3 && t < 7, `Unexpected jump ${t} at ${fps}fps`);
+    }
+    assert.equal(lateMovementJump(detection(fps, 0, 15), 1), null);
+    assert.equal(lateMovementJump(detection(fps, 2, 15), 1), null);
+    assert.equal(lateMovementJump(detection(fps, 7, 7.45), 1), null);
+    assert.equal(lateMovementJump(detection(fps, 15, 15), 1), null);
+    // A short solo can have a full second of stillness between gestures.
+    const intermittent = lateMovementJump(detection(fps, 7, 10, false, true), 1);
+    assert.ok(intermittent != null && intermittent > 6.3 && intermittent < 7,
+      `Unexpected jump ${intermittent} at ${fps}fps with a pause`);
+  }
 });
 
 test("split, trim, name and merge preserve contiguous timings and stable learner notes", () => {

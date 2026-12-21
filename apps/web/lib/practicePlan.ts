@@ -123,6 +123,41 @@ function energy(f: MotionFrame) {
   return Math.max((f.arms ?? 0) * 0.6, f.legs ?? 0, f.upper ?? 0);
 }
 
+/** An optional lead-in to the first sustained movement after a quiet opening.
+ * Require more than an isolated gesture and withhold the shortcut if there
+ * was appreciable movement before the entry. Absent poses can be an intro. */
+export function lateMovementJump(det: Detections, id: number): number | null {
+  const dancer = det.dancers.find((d) => d.id === id);
+  if (!dancer || (det.times.at(-1) ?? 0) < 5.5 || !(det.fps > 0)) return null;
+  // Keep the motion calculation at a useful cadence on high-fps videos.
+  const stride = Math.max(1, Math.floor(det.fps / 12));
+  const fps = det.fps / stride;
+  const track = stride === 1 ? det : {
+    ...det, fps,
+    times: det.times.filter((_, i) => i % stride === 0),
+    dancers: [{ id, points: dancer.points.filter((_, i) => i % stride === 0) }],
+  };
+  const frames = measureMotion(track, id);
+  const power = frames.map(energy);
+  let end = 0, sustained = 0, earlierMotion = 0;
+  // Look ahead over three seconds to accommodate rests between gestures.
+  // Both window edges advance once, even on a long video.
+  for (let i = 0; i < frames.length; i++) {
+    const start = frames[i].t;
+    if (earlierMotion / fps > 0.65) return null;
+    while (end < frames.length && frames[end].t < start + 3) {
+      if (power[end] >= 0.5) sustained++;
+      end++;
+    }
+    if (power[i] >= 0.5) {
+      if (sustained / fps >= 1.2) return start >= 4 ? Math.max(0, start - 0.35) : null;
+      sustained--;
+    }
+    if (power[i] >= 0.25) earlierMotion++;
+  }
+  return null;
+}
+
 /** Short notes describe a visible action, never a pose instruction for
  * fingers, a turn direction or a supposed change in weight. */
 function describe(frames: MotionFrame[]): Pick<PracticeStep, "title" | "focus" | "moment"> {

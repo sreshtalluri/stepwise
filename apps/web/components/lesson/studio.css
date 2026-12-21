@@ -318,6 +318,9 @@
 .st-view-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
 .st-view-grid .st-soft { flex-direction: column; font-size: 13px; padding: 14px 4px; }
 .st-people { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px,1fr)); gap: 10px; margin-top: 10px; }
+.st-person-option { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.st-person-option .st-person { flex: 1; }
+.st-person-option .st-person-jump { min-height: 44px; font-size: 13px; padding: 6px; text-align: center; white-space: normal; }
 .st-person { display: flex; flex-direction: column; gap: 9px; padding: 6px; border: var(--edge); border-radius: 14px; text-align: left; }
 .st-person[aria-pressed="true"] { border-color: var(--burnt); box-shadow: 0 0 0 1px var(--burnt); }
 .st-person small { display: block; color: var(--quiet); margin-block: 2px; }

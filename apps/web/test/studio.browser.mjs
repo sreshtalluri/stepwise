@@ -312,6 +312,71 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.equal(await button(page, "Back").count(), 0);
     });
 
+    test("late dancer selection preserves the frame and jump to move stays paused", async () => {
+      const doc = JSON.parse(readFileSync(mp4.replace(/mp4$/, "json"), "utf8"));
+      const times = doc.sample_times_s.filter((_, i) => i % 2 === 0);
+      const rest = [
+        [.5, .12], [.48, .11], [.52, .11], [.46, .12], [.54, .12],
+        [.44, .24], [.56, .24], [.42, .36], [.58, .36], [.41, .49], [.59, .49],
+        [.46, .4], [.54, .4], [.46, .62], [.54, .62], [.46, .84], [.54, .84],
+      ];
+      const dancers = [1, 2].map((id) => ({
+        id,
+        points: times.map((t) => {
+          const start = id === 1 ? 0 : 7;
+          const move = t >= start ? .1 * Math.sin(5 * (t - start)) : 0;
+          return rest.map(([x, y], j) => [
+            x + (id === 1 ? -.2 : .2) +
+              ([7, 9, 13, 15].includes(j) ? move : [8, 10, 14, 16].includes(j) ? -move : 0),
+            y,
+          ]);
+        }),
+      }));
+      await page.route("**/api/jobs/job_late_solo/**", (route) => {
+        const key = new URL(route.request().url()).pathname.split("/").pop();
+        if (key === "result") return route.fulfill({ json: doc });
+        if (key === "video") return route.continue({ url: new URL("/sample/side-to-side.mp4", origin).href });
+        if (key === "detections") return route.fulfill({ json: { fps: 15, width: 768, height: 960,
+          times, dancers, routines: [{ lead: 1, members: [1] }, { lead: 2, members: [2] }] } });
+        return route.fulfill({ status: 404 });
+      });
+      await visit("/lesson/job_late_solo");
+      await ready(page);
+      await dialog().getByText("Dancer 2", { exact: true }).waitFor();
+      assert.equal(await dialog().getByRole("button", { name: /^Jump to move/ }).count(), 1);
+      await dialog().locator(".st-person").first().click();
+      await page.getByRole("slider", { name: "Video position" }).fill("2.27");
+      await ready(page, 2.27);
+      await press("Choose a dancer");
+      await dialog().locator(".st-person").nth(1).click();
+      await ready(page, 2.27);
+      await button(page, "Focus on dancer 2").waitFor();
+      await press("Choose a dancer");
+      await dialog().locator(".st-person").first().click();
+      await ready(page, 2.27);
+      await press("Choose a dancer");
+      await layout(page);
+      const fits = await dialog().locator(".st-person-jump").evaluate(b =>
+        b.scrollWidth <= b.clientWidth + 1 && b.parentElement.querySelector(".st-person").parentElement === b.parentElement);
+      assert.ok(fits, "The shortcut should fit alongside its dancer card");
+      await page.evaluate(() => {
+        window.lateSoloPlayEvents = 0;
+        document.addEventListener("play", (e) => {
+          if (e.target.matches(".ls-video")) window.lateSoloPlayEvents++;
+        }, true);
+      });
+      await press(/^Jump to move.*for Dancer 2/);
+      await dialog().waitFor({ state: "hidden" });
+      await button(page, "Focus on dancer 2").waitFor();
+      await ready(page);
+      const t = await page.locator(".ls-video").evaluate(v => v.currentTime);
+      assert.ok(t > 6.3 && t < 7, "Expected a lead-in to the solo");
+      await ready(page, t);
+      await page.waitForTimeout(250);
+      await ready(page, t);
+      assert.equal(await page.evaluate(() => window.lateSoloPlayEvents), 0);
+    });
+
     test("recover a missed dancer on request without restarting the video", async () => {
       const doc = JSON.parse(readFileSync(mp4.replace(/mp4$/, "json"), "utf8"));
       let status = "available", requests = 0, posts = 0;

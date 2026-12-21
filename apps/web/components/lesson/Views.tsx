@@ -4,6 +4,7 @@ import SkeletonOverlay from "../SkeletonOverlay";
 import type { Lesson, PanelId } from "../LessonViewer";
 import { firstWellObserved, markerPoint, pickerBox, sideWord } from "../../lib/dancers";
 import { boundsAt, portraits } from "../../lib/performers";
+import { lateMovementJump } from "../../lib/practicePlan";
 import { containFit, sampleIndexAt, type Rect } from "../../lib/motion";
 import { tileGrid } from "../../lib/tiles";
 import { clock } from "../../lib/transport";
@@ -81,6 +82,8 @@ export function Dancers({ l, close, missing }: { l: Lesson; close: () => void; m
       return { t: doc.sample_times_s[k] ?? 0, box: pickerBox(doc, i, k, detections) };
     });
   }, [doc, detections, cast]);
+  const jumps = useMemo(() => new Map(detections?.dancers.map((d) =>
+    [d.id, lateMovementJump(detections, d.id)])), [detections]);
   const shots = useFrameGrabs(l.videoUrl, requests, true);
   const same = cast.routines.length === 1;
   const card = (id: number) => {
@@ -89,16 +92,25 @@ export function Dancers({ l, close, missing }: { l: Lesson; close: () => void; m
     const { box, t } = requests[i];
     const place = sideWord(box && mirrored ? { ...box, x: 1-box.x-box.width } : box);
     const has = doc?.persons.some((p) => p.track_id === id);
-    return <button key={id} className="st-person" aria-pressed={l.trackId === id}
-      onClick={() => { l.chooseDancer(id); close(); }}>
-      <span className="st-shot">
-        {image ? <img src={image} alt="" style={{transform: mirrored ? "scaleX(-1)" : undefined}}/> :
-          image === null ? <PersonStanding aria-hidden="true"/> : "Loading…"}
-        {l.trackId === id && <i><Check size={15}/></i>}
-      </span>
-      <span><b>Dancer {i + 1}</b><small>{place && place + " · "}{clock(t, true)}</small>
-        <small>{has ? "Video + 3D" : "Video"}</small></span>
-    </button>;
+    const jump = jumps.get(id);
+    const jumpLabel = jump != null ? `Jump to move · ${clock(Math.round(jump))}` : "";
+    return <div className="st-person-option" key={id}>
+      <button className="st-person" aria-pressed={l.trackId === id}
+        onClick={() => { l.chooseDancer(id); close(); }}>
+        <span className="st-shot">
+          {image ? <img src={image} alt="" style={{transform: mirrored ? "scaleX(-1)" : undefined}}/> :
+            image === null ? <PersonStanding aria-hidden="true"/> : "Loading…"}
+          {l.trackId === id && <i><Check size={15}/></i>}
+        </span>
+        <span><b>Dancer {i + 1}</b><small>{place && place + " · "}{clock(t, true)}</small>
+          <small>{has ? "Video + 3D" : "Video"}</small></span>
+      </button>
+      {jump != null && jump < l.endS && <button className="st-soft st-person-jump"
+        aria-label={`${jumpLabel} for Dancer ${i + 1}`}
+        onClick={() => { l.pause(); l.chooseDancer(id); l.jump(jump); close(); }}>
+        {jumpLabel}
+      </button>}
+    </div>;
   };
   return <div className="st-fields">
     <p>{same ? "These dancers appear to share one routine. We selected the clearest angle. Pick another dancer to follow their steps." :
