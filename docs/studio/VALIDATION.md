@@ -33,6 +33,17 @@ The second pass looks for evidence that a bar begins a pair, following the idea 
 
 Reproduce the current measurements with [measure_pulse.py](../../evaluation/measure_pulse.py) and the [labelled evaluation](../../packages/beat-detect/python/beat_detect/evaluate.py). Changing the bar model or its training data warrants a fresh comparison on unseen songs.
 
+### Electronic drum performances
+
+[Google's Groove MIDI Dataset](https://magenta.withgoogle.com/datasets/groove) pairs human performances on electronic drums with a reference MIDI clock. Main and Studio tied on both sets. Each test used one excerpt per recording. The [evaluation README](../../evaluation/README.md#independent-timing-check) gives the method, attribution and commands.
+
+| Recordings | Tempo within 4% | Beat matches / estimates | Bar matches / estimates | Median distance to a beat |
+|---|---:|---:|---:|---:|
+| 10 patterns played by 4 drummers | 40/40 | 1,560/1,560 | 404/404 | 8.7 ms |
+| Other eligible test performances | 25/25 | 1,042/1,045 | 262/265 | 9.7 ms |
+
+Both builds matched every reference beat and bar here. The second set had three extra beat and bar predictions. These recordings test meter. They carry no labels for the first bar in a dancer's eight. Overlap with detector training data is unknown.
+
 ## Isolated cloud lessons
 
 These runs used a separate Cloudflare Worker, bucket and Modal staging environment. One L40S can run at a time. Times are seconds from requesting a lesson, including upload or link acquisition and polling. They describe individual runs. Upload bandwidth, cold starts, pose complexity and length all matter.
@@ -41,6 +52,7 @@ These runs used a separate Cloudflare Worker, bucket and Modal staging environme
 |---|---:|---:|---:|---|
 | 32.5 s HEVC with a generated song delayed 300 ms | 14.8 | 36.8 | 166.7 | 99.98 BPM, first 1 at 0.299 s |
 | TikTok link opened with phone WebKit | 19.7 | 29.2 | 139.3 | 141.01 BPM, first 1 at 1.270 s, reference 1.268 s |
+| 34 s composite with delayed 4 s solo and a 0.6 s gesture | 15.2 | 49.3 | 282.6 | Two routines, two models, 99.99 BPM, first 1 at 0.299 s |
 | 180 s group clip, over 110 MiB, song advanced 4.35 s | 82.2 | 131.6 | 815.7 | 100 BPM, first 1 at 0.460 s, expected 0.450 s |
 
 - The replacement song was measured in both the prepared video and the standalone lesson audio. Both started at the requested offset. The uploaded three-minute clip used the direct upload path. Its full duration survived processing.
@@ -60,10 +72,26 @@ These runs used a separate Cloudflare Worker, bucket and Modal staging environme
 | Two different movements and one static figure | 9 | 8 | 4 and 4 |
 | Four copies of a real duet | 8 | 8 | 8 |
 | Nine static figures | 9 | 0 | None |
+| Continuous lead, four-second solo and short gesture | 3 | 2 | 1 and 1 |
+| Same scene with the solo held still | 3 | 1 | 1 |
+
+The long controls extend ten seconds of measured poses in memory. I also encoded all 510 frames of a 34-second scene and ran the full detector. With the earlier classifier, a dancer who waited 15 seconds before moving was left out. The updated classifier kept the soloist and still excluded the person who moved for only 0.6 seconds. A separate staging upload of the encoded scene returned the same two choices after 54.8 seconds.
+
+In the hosted lesson, ordinary selection preserved the playback position. **Jump to move** appeared only for the soloist. It paused at 14.983 seconds, just before the solo at 15 seconds. The back view, next beat and saved dancer after reload worked on desktop Chromium, phone WebKit and a Pixel 7 browser profile. Cross-correlation with the replacement music measured a 300 ms offset in both the prepared video and separate audio.
+
+A follow-up used the same hosted lesson with timing diagnostics visible. The old readout intercepted a Focus tap on a 375 × 667 screen. In `90565cd`, taps pass through and the copy action lives in Lesson options. After verifying the deployed change on each profile, I opened the back view, looped two counts at 0.5×, changed to 2× during playback and paused inside the range after at least seven wraps. All three profiles completed the sequence.
 
 ## Playback and saved work
 
-The hosted tests at `d981659` used a generated 100 BPM song and the app's metronome in two independent [AudioWorklet probes](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletProcessor/process). For each speed, play a two-count loop ten times and check 21 attacks, including the first one and the return after the tenth pass. The table shows the largest difference between the song and click as each reached half its local peak. A silent output stage follows the measurement taps.
+### Current hosted suite and source checks
+
+The automated link tests use stand-ins for the third-party player APIs, including blocked, late and failed responses. One case held ten JavaScript files until after a link was pasted, then verified the form accepted the paste.
+
+Separate silent runs used the providers' actual players without creating cloud jobs. A TikTok short link opened in the app, followed by a tap in the native player, setting 1, stepping a beat and marking a loop. Chromium completed three restarts and WebKit four. On both phone profiles the [YouTube API example](https://developers.google.com/youtube/iframe_api_reference) played at half speed. A paused beat step on a 120 BPM grid advanced 0.5 seconds of media, and the full eight-count loop repeated.
+
+### Playback timing
+
+All 11 audio checks passed at `90565cd`. The hosted tests used a generated 100 BPM song and the app's metronome in two independent [AudioWorklet probes](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletProcessor/process). For each speed, play a two-count loop ten times and check 21 attacks, including the first one and the return after the tenth pass. The table shows the largest difference between the song and click as each reached half its local peak. A silent output stage follows the measurement taps.
 
 | Browser | 0.25× | 0.5× | 1× | 2× |
 |---|---:|---:|---:|---:|
@@ -78,11 +106,12 @@ The hosted tests at `d981659` used a generated 100 BPM song and the app's metron
 
 ## Coverage and isolation
 
-- All 39 hosted journeys passed across desktop Chromium, WebKit emulating a 375 × 667 touch screen and Chromium emulating a Pixel 7. They cover the original lesson, uploads on-device, loops, grouped roles, late data, recovery, a visible 3D frame and rotation. Layout checks include 320 × 568, 667 × 320 and 1920 × 1080. Automated axe checks sample the main pages and dialogs.
+- At `90565cd`, all 51 hosted journeys passed, 17 each on desktop Chromium, WebKit emulating a 375 × 667 touch screen and Chromium emulating a Pixel 7. Layout checks include 320 × 568, 667 × 320 and 1920 × 1080. Automated axe checks sample the main pages and dialogs.
 - A separate Firefox 162 release build passed a paused seek, two half-speed loop wraps, Mirror and Back. Earlier in the trial, Safari in the iOS 26.5 Simulator passed practice checks on iPhone SE, iPhone 17 Pro and iPad mini profiles. These are software checks. They do not establish support for every browser, phone or headset.
-- The local suites passed 208 web tests, 28 navigation tests, 23 TypeScript and 28 Python contract tests, 52 beat tests, 74 motion pipeline tests and 383 API tests. The API run included a local Postgres instance and a real three-minute analysis file. It skipped the three opt-in live network tests, which passed separately. The web typecheck and Cloudflare build passed.
+- The trial passed 220 web unit tests, 28 navigation tests, 23 TypeScript contract tests, 28 Python contract tests, 52 beat tests, 80 motion pipeline tests and 383 API tests. The final player build and web typecheck passed. The API run included a local Postgres instance and a real three-minute analysis file. It skipped the three opt-in live network tests, which passed separately.
 - The Worker serves the sample video with byte ranges. A request for bytes 200–349 returned exactly 150 bytes with status 206. A direct cloud request without an invite returned 403. The preview has a separate processing allowance of 12 dispatches per UTC day.
-- Modal staging usage was about $1.59 through the December 15 validation. Eight trial lessons and one additional dancer request ran. All eight uploads were removed, one using the mobile removal dialog. Across 59 lesson and asset endpoints the API returned 410. All 35 previously working signed links returned 404. Object listings for those clips were empty and the staging volumes held only their eight deletion records.
+- The December 21 billing check showed about $1.76 in Modal staging usage from December 11 onward. The trial used nine lesson uploads and one additional dancer request. The December 21 composite accounted for about $0.17 of staging usage including the access checks.
+- All nine trial uploads were removed, including one through the mobile removal dialog. The API returned 410 across 67 lesson and asset endpoints and 40 previously working signed media links returned 404. For the last job, five previously saved links also returned 404. The isolated bucket was empty, no trial media remained in the upload or results volumes, and nine deletion records remained.
 
 ### Repeat the browser checks
 

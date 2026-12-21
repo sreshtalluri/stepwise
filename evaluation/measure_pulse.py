@@ -5,13 +5,22 @@ From packages/beat-detect/python, with a local copy of BabySlakh
 
     uv run --with mido python ../../../evaluation/measure_pulse.py /path/to/babyslakh_16k
 
-Reads only each Track directory's mix.wav and all_src.mid. Does not download,
-save or publish any audio. MIDI supplies metrical positions, with no labels
-for which bar a dancer would call count 1 of an eight.
+Or with the 40 eval_session performances in Google's Groove MIDI Dataset v1.0.0
+(https://magenta.withgoogle.com/datasets/groove, Google LLC, CC BY 4.0):
+
+    uv run --with mido python ../../../evaluation/measure_pulse.py /path/to/groove --dataset groove
+
+Use --dataset groove-other for the remaining test-set 4/4 beats with audio
+and a duration of at least 20 seconds. These two groups are disjoint.
+
+Reads WAV and MIDI pairs in place. Does not download, save or publish audio.
+MIDI supplies metrical positions, with no labels for which bar a dancer would
+call count 1 of an eight.
 """
 from __future__ import annotations
 
 import argparse
+import csv
 from pathlib import Path
 
 import librosa
@@ -23,10 +32,27 @@ from beat_detect import fit_evidence, get_detector
 from beat_detect.evaluate import playback
 
 
-def references(directory: Path):
+def pairs(directory: Path, dataset: str):
+    if dataset == "babyslakh":
+        for path in sorted(directory.glob("Track*/all_src.mid")):
+            yield path, path.with_name("mix.wav")
+        return
+    with (directory / "info.csv").open(newline="", encoding="utf-8") as f:
+        names = {
+            row["midi_filename"] for row in csv.DictReader(f)
+            if row["split"] == "test" and row["beat_type"] == "beat"
+            and row["time_signature"] == "4-4" and row["audio_filename"]
+            and float(row["duration"]) >= 20
+            and row["session"].endswith("/eval_session") == (dataset == "groove")
+        }
+    for path in sorted(directory.glob("drummer*/*/*.mid")):
+        if path.relative_to(directory).as_posix() in names:
+            yield path, path.with_suffix(".wav")
+
+
+def references(directory: Path, dataset: str = "babyslakh"):
     # Require a constant tempo and an explicit 4/4 meter from the first tick.
-    for path in sorted(directory.glob("Track*/all_src.mid")):
-        mix = path.with_name("mix.wav")
+    for path, mix in pairs(directory, dataset):
         if not mix.is_file():
             continue
         tick, meters, tempos = 0, set(), set()
@@ -73,18 +99,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--model")
+    parser.add_argument("--dataset", choices=("babyslakh", "groove", "groove-other"), default="babyslakh")
     args = parser.parse_args()
-    detector = get_detector(args.model)
-    print(detector.info)
-    files = list(references(args.directory))
+    files = list(references(args.directory, args.dataset))
+    expected = {"groove": 40, "groove-other": 25}.get(args.dataset)
+    groove = expected is not None
+    if groove and len(files) != expected:
+        parser.error(f"Expected all {expected} {args.dataset} pairs from Groove v1.0.0, found {len(files)}")
     if not files:
         parser.error("No eligible mixes")
-    for ramp in (False, True):
+    detector = get_detector(args.model)
+    print(detector.info)
+    # Groove performances are shorter. Take one native-speed cut per
+    # performance to avoid counting heavily overlapping excerpts as trials.
+    windows = ((.18, 0),) if groove else ((.18, -.04), (.40, .06), (.63, .10))
+    for ramp in ((False,) if groove else (False, True)):
         scores = []
         offsets = []
         tempos = 0
         for mix, period in files:
-            for fraction, amount in ((.18, -.04), (.40, .06), (.63, .10)):
+            for fraction, amount in windows:
                 audio, sr, ref = excerpt(mix, period, fraction, amount if ramp else 0)
                 grid = fit_evidence(audio, sr, detector.detect(audio, sr))
                 est = playback(grid, len(audio) / sr)
@@ -92,7 +126,7 @@ def main():
                 tempos += int(bool(grid.confidence) and abs(grid.bpm * period / 60 - 1) <= .04)
                 if len(est[0]):
                     offsets.extend(np.abs(ref[0][:, None] - est[0]).min(axis=1))
-        print(f"{len(files)} mixes, {'ramped' if ramp else 'steady'}, tempo {tempos}/{len(scores)}")
+        print(f"{len(files)} recordings, {'ramped' if ramp else 'steady'}, tempo {tempos}/{len(scores)}")
         for name, (hits, n_ref, n_est) in zip(("beat", "bar"), np.sum(scores, axis=0)):
             print(f"  {name} F1 {2 * hits / (n_ref + n_est):.3f} ({hits} matches, {n_ref} reference, {n_est} estimated)")
         if offsets:

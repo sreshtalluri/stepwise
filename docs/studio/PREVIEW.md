@@ -12,6 +12,9 @@ permission to use. Anyone with a lesson link can open it or request removal.
 - Clips can be up to 180 seconds. The detector groups dancers by routine.
   Up to six routine leads get an automatic 3D model. The other active dancers
   are selectable in the video. Missing-dancer recovery is opt in.
+- Choosing a dancer preserves the playback position. A dancer who starts
+  late may also have a **Jump to move** button. It pauses just before the
+  estimated entry. Check the video if the entry is hidden or very brief.
 - On mobile, choose a file in the browser to practice on the device without
   uploading it. Keep the tab open during practice. The sample is also available
   without an invite or cloud access.
@@ -82,3 +85,9 @@ time to finished 3D separately. Compare routine selection, count 1 and 5, the
 final beat, pause, loop wrapping, speed changes, rotation and back view. Check
 video and audio range responses, then test removal. See [validation notes](VALIDATION.md)
 for recorded outcomes and limits.
+
+To check a phone's timing, open the [sample with timing data](https://stepwise-studio.sreshta-talluri.workers.dev/lesson/side-to-side?sync=1)
+or append `?sync=1` to a lesson URL. Choose **Lesson options** and **Copy sync
+diagnostics**. The text includes the playback clock, measured offsets and
+browser user agent. Pair it with a note about the device, speakers or
+headphones and what you heard. Remove the query to hide the overlay.

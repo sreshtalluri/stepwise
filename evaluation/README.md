@@ -80,23 +80,26 @@ easiest source is the community this is launching into — the dance school, the
 DJ's teams. Ask one person, get a yes in writing, and you have a demo clip that
 is both legally clean and genuinely from the audience you are building for.
 
-## What the set is designed to prove
+## What the set is designed to check
 
-Ten **core** clips covering the MVP assumption (one dancer, front camera, ≤60s,
-steady, no cuts), spanning fast motion, a full turn with the back to camera, low
-light, loose clothing, a small subject, floor work, self-occlusion, length, and
-symmetric choreography.
+The core and stress entries track single-dancer reconstruction, difficult
+motion, visibility, grounding and timing conditions. `stress-cropped-feet` has
+a negative success criterion. No foot should be drawn solid and grounding
+should report `none` when feet are outside the frame.
 
-Three **stress** clips that are expected to be hard. Their value is proving the
-product degrades *honestly*. `stress-cropped-feet` has a deliberately negative
-success criterion: **no foot may ever be drawn solid**, and grounding must report
-`none` rather than inventing a floor.
+Multiple dancers are supported, including dancers performing different parts.
+Controlled crowd checks exercise routine grouping and dancer selection.
+Automatic 3D selects up to six routine leads. Additional active dancers remain
+selectable in the video, and bystanders are excluded from the cast by default.
+The learner can request an excluded person through the "Someone missing?" flow. The
+manifest's `violator-crowd` entry is a placeholder for a sourced crowd clip.
 
-Two **violators** that must be *refused*, not processed — a duet with different
-roles, and a clip with hard cuts. A system that confidently mangles these is
-worse than one that declines them.
+Hard cuts can split a dancer's track and existing track reconnection may join
+the pieces. Identity continuity through edits remains unreliable. The
+`violator-cuts` entry is a placeholder for a sourced edited clip to characterize
+that behavior. It records observed handling without assuming a rejection rule.
 
-One **demo** clip for the public landing page, which needs real permission.
+The `demo-public` entry remains reserved for a clip with explicit permission.
 
 ## Crowd regression
 
@@ -105,6 +108,22 @@ Run [measure_groups.py](measure_groups.py) in the motion detector's Python envir
 ```sh
 python evaluation/measure_groups.py "$HOME/.stepwise-clips" \
   "$HOME"/.cache/rtmlib/hub/checkpoints/rtmo-m_*.onnx
+python evaluation/measure_groups.py "$HOME/.stepwise-clips" \
+  "$HOME"/.cache/rtmlib/hub/checkpoints/rtmo-m_*.onnx --case waiting
 ```
 
-Each case uses ten seconds at 15 fps. Three scenes use a 3 × 3 grid of tiles. One has eight moving copies and one static person. Another gives half of the moving tiles different choreography. The third has only stationary poses. A fourth scene lines up four copies of a real duet. Small exposure and timing differences between copies test grouping across a slight delay. The test checks membership by screen position and ignores which dancer was chosen to lead. It exits with a failure if a routine has the wrong members or the detector returns no tracks. No videos are written or uploaded. These constructed scenes leave natural crowds, moving cameras and serious occlusions for separate review.
+Each case uses ten seconds at 15 fps. Three scenes use a 3 × 3 grid of tiles. One has eight moving copies and one static person. Another gives half of the moving tiles different choreography. The third has only stationary poses. A fourth scene lines up four copies of a real duet. Small exposure and timing differences between copies test grouping across a slight delay. The test checks membership by screen position and ignores which dancer was chosen to lead. A waiting case builds a 34-second detection timeline in memory from a ten-second composite with the same three tracked bodies in both controls. The moving lead continues, another dancer performs a four-second solo after 15 seconds of standing and then holds still, and a spectator moves for 0.6 seconds. The positive control yields two routines. The negative control removes the solo and yields one routine. Six CPU cases passed. No videos are written or uploaded. These constructed scenes leave natural crowds, moving cameras and serious occlusions for separate review.
+
+## Independent timing check
+
+[Google's Groove MIDI Dataset v1.0.0](https://magenta.withgoogle.com/datasets/groove) is licensed CC BY 4.0. Its human drummers play electronic kits, with synthesized audio recordings and MIDI metronome ticks. The evaluation uses one native-speed excerpt up to 24 seconds, beginning at 18% of each eligible performance. One-to-one beat and bar matches within 70 ms count as hits. These MIDI references do not label which bar a dancer would call count 1 of an eight. Possible overlap with detector training data is unknown.
+
+From the beat-detect Python environment, point the script at a local copy of the dataset:
+
+```sh
+cd packages/beat-detect/python
+uv run --with mido python ../../../evaluation/measure_pulse.py /path/to/groove --dataset groove
+uv run --with mido python ../../../evaluation/measure_pulse.py /path/to/groove --dataset groove-other
+```
+
+The groups are disjoint. Main (`2fa0f1b`) and Studio tied on both sets. The 40 `eval_session` performances gave both builds 40/40 tempos within 4%, 1560/1560 beat matches and 404/404 bar matches, F1 1.000 and 8.7 ms median distance. On the other 25 eligible test files, both builds gave 25/25 tempos within 4%, 1042/1042 beat matches with 1045 estimated (F1 0.999) and 262/262 bar matches with 265 estimated (F1 0.994), with 9.7 ms median distance. These checks supplement the BabySlakh measurements and do not replace them.
