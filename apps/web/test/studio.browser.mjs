@@ -310,6 +310,10 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await button(page, "Focus on dancer 2").waitFor();
       assert.equal(await dialog().count(), 0);
       assert.equal(await button(page, "Back").count(), 0);
+      assert.equal(await page.locator("pre").count(), 0);
+      await press("Lesson options");
+      assert.equal(await dialog().getByRole("button", { name: "Copy sync diagnostics" }).count(), 0);
+      await press("Close");
     });
 
     test("late dancer selection preserves the frame and jump to move stays paused", async () => {
@@ -340,8 +344,9 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
           times, dancers, routines: [{ lead: 1, members: [1] }, { lead: 2, members: [2] }] } });
         return route.fulfill({ status: 404 });
       });
-      await visit("/lesson/job_late_solo");
+      await visit("/lesson/job_late_solo?sync=1");
       await ready(page);
+      await page.waitForFunction(() => document.querySelector("pre")?.textContent.includes("clock "));
       await dialog().getByText("Dancer 2", { exact: true }).waitFor();
       assert.equal(await dialog().getByRole("button", { name: /^Jump to move/ }).count(), 1);
       await dialog().locator(".st-person").first().click();
@@ -351,6 +356,11 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await dialog().locator(".st-person").nth(1).click();
       await ready(page, 2.27);
       await button(page, "Focus on dancer 2").waitFor();
+      await press("Focus on dancer 2");
+      await button(page, "Full frame").waitFor();
+      await press("Full frame");
+      await button(page, "Focus on dancer 2").waitFor();
+      await ready(page, 2.27);
       await press("Choose a dancer");
       await dialog().locator(".st-person").first().click();
       await ready(page, 2.27);
@@ -375,6 +385,23 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await page.waitForTimeout(250);
       await ready(page, t);
       assert.equal(await page.evaluate(() => window.lateSoloPlayEvents), 0);
+      await press("Lesson options");
+      // Exercise both browser permissions without modifying the host clipboard.
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+          async writeText(text) {
+            if (window.copiedDiagnostics) throw new DOMException("Denied", "NotAllowedError");
+            window.copiedDiagnostics = text;
+          },
+        } });
+      });
+      await press("Copy sync diagnostics");
+      await dialog().getByText("Sync diagnostics copied.", { exact: true }).waitFor();
+      assert.ok(await page.evaluate(() => window.copiedDiagnostics.startsWith("clock ") &&
+        window.copiedDiagnostics.endsWith(navigator.userAgent) && !window.copiedDiagnostics.includes(location.pathname)));
+      await press("Copy sync diagnostics");
+      await dialog().locator('p[role="status"]').filter({ hasText: /^clock / }).waitFor();
+      await press("Close");
     });
 
     test("recover a missed dancer on request without restarting the video", async () => {

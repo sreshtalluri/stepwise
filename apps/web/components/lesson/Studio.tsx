@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AudioLines, Box, Check, ChevronLeft, ChevronRight, Ellipsis, FlipVertical2, FolderOpen, Gauge,
+  AudioLines, Box, Check, ChevronLeft, ChevronRight, Copy, Ellipsis, FlipVertical2, FolderOpen, Gauge,
   Keyboard, Layers, ListMusic, Maximize, Minimize, Pause, Play, Repeat2, RotateCcw, Share2, StepBack,
   StepForward, Timer, Users, Volume2, X,
 } from "lucide-react";
@@ -21,6 +21,7 @@ import { Recovery, useRecovery } from "./Recovery";
 import { StepEditor, Steps } from "./Steps";
 import { Counts, Timeline } from "./Timeline";
 import { bpm, LoopTools, SpeedTools, TimingTools } from "./Timing";
+import { readSyncDiagnostics, useSyncReadoutEnabled } from "./SyncReadout";
 
 const sheets = {
   steps: "Step by step", edit: "Edit step", views: "Views", dancers: "Choose a dancer",
@@ -78,6 +79,7 @@ export default function Studio({ l }: { l: Lesson }) {
   const [pinpoint, setPinpoint] = useState(true);
   const [forget, setForget] = useState(false);
   const [copied, setCopied] = useState("");
+  const syncDiagnostics = useSyncReadoutEnabled();
   const sheet = drawer ?? (l.pickerOpen ? "dancers" : null);
   const recovery = useRecovery(l, sheet === "recover");
   const missing = () => open("recover");
@@ -121,6 +123,13 @@ export default function Studio({ l }: { l: Lesson }) {
       await navigator.clipboard.writeText(url);
       setCopied("Lesson link copied. Your edits stay on this device.");
     } catch { setCopied(url); }
+  }
+  async function copySyncDiagnostics() {
+    const text = `${readSyncDiagnostics()}\n${navigator.userAgent}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied("Sync diagnostics copied.");
+    } catch { setCopied(text); }
   }
 
   useEffect(() => {
@@ -284,9 +293,10 @@ export default function Studio({ l }: { l: Lesson }) {
           <button onClick={() => { close(); lead.start(); }}><Timer/>Start with a count-in</button>
           <button onClick={() => open("keys")}><Keyboard/>Controls</button>
           {!l.local && <button onClick={share}><Share2/>Copy lesson link</button>}
+          {syncDiagnostics && <button onClick={copySyncDiagnostics}><Copy/>Copy sync diagnostics</button>}
           <Link href="/lessons"><FolderOpen/>My lessons</Link>
         </div>
-        {copied && <p role="status">{copied}</p>}
+        {copied && <p role="status" style={{ whiteSpace: "pre-wrap" }}>{copied}</p>}
         {(l.onReportOrRemove || l.onRemoveFromMyLessons) && <div className="st-options-list">
           {l.onRemoveFromMyLessons && (forget ? <div className="st-ask">
             <p>Erase this browser’s progress, edits and saved link? The cloud lesson will stay available.</p>
