@@ -18,14 +18,53 @@ STILL_MOTION = 0.07
 MAX_MESHES = 6
 
 
-def _activity(f, rel, good, fps):
+def _sustained_activity(f, rel, good, fps, pairs):
+    # COCO shoulder/elbow/wrist and hip/knee/ankle vectors. Direction changes
+    # discount common translations and scale changes from camera or box jitter.
+    roots = [5, 6, 11, 12]
+    ends = [[7, 9], [8, 10], [13, 15], [14, 16]]
+    vectors = rel[:, ends] - rel[:, roots, None]
+    lengths = np.linalg.norm(vectors, axis=-1)
+    directions = vectors / np.maximum(lengths[..., None], 1e-6)
+    reliable = good[:, ends] & good[:, roots, None]
+    window = max(1, round(3 * fps))
+    best = 0.0
+    for i, dest in pairs:
+        valid = good[i] & good[dest]
+        count = valid.sum(axis=1)
+        delta = np.minimum(0.6, np.linalg.norm(rel[dest] - rel[i], axis=-1))
+        motion = 2 * np.where(valid, delta, 0).sum(axis=1) / np.maximum(count, 1)
+        # Weight angular changes by limb length so short projected segments
+        # cannot turn small keypoint errors into large apparent movements.
+        turning = np.linalg.norm(directions[dest] - directions[i], axis=-1)
+        moved = ((turning * np.minimum(lengths[dest], lengths[i]) >= 0.025)
+                 & reliable[i] & reliable[dest])
+        active = ((moved.any(axis=-1).sum(axis=1) >= 2) & (count >= 8)
+                  & (motion >= STILL_MOTION))
+        times = f[i[active]]
+        # Count observations against wall-clock frames, including missed poses.
+        # Allow pauses, but require activity throughout most of the window.
+        start = np.arange(len(times))
+        stop = np.searchsorted(times, times + window)
+        supported = ((stop - start >= 0.7 * window)
+                     & (times[stop - 1] - times[start] >= 2.5 * fps))
+        totals = np.r_[0.0, np.cumsum(motion[active])]
+        if supported.any():
+            means = (totals[stop[supported]] - totals[start[supported]]) / (stop - start)[supported]
+            best = max(best, float(means.max()))
+    return best
+
+
+def _activity(f, rel, good, fps, confident):
     observations = []
+    pairs = []
     for duration in (0.30, 0.50):
         lag = max(1, round(duration * fps))
         j = np.searchsorted(f, f + lag)
         i = np.flatnonzero(j < len(f))
         i = i[f[j[i]] == f[i] + lag]
         dest = j[i]
+        pairs.append((i, dest))
         ok = good[i] & good[dest]
         valid = ok.sum(axis=1)
         delta = np.minimum(0.6, np.linalg.norm(rel[dest] - rel[i], axis=-1))
@@ -36,7 +75,10 @@ def _activity(f, rel, good, fps):
     motion = np.concatenate(observations)
     if not motion.size:
         return 0.0
-    return float(max(np.median(motion), 0.65 * np.quantile(motion, 0.80)))
+    overall = float(max(np.median(motion), 0.65 * np.quantile(motion, 0.80)))
+    if overall < STILL_MOTION and rel.shape[1] >= 17:
+        return max(overall, _sustained_activity(f, rel, confident, fps, pairs))
+    return overall
 
 
 def track_features(raw_detections: list, track_ids, fps: float, frame_w: float) -> dict[int, dict]:
@@ -69,7 +111,7 @@ def track_features(raw_detections: list, track_ids, fps: float, frame_w: float) 
             "presence": len(f) / n,
             "height": float(np.median(h)),
             "centrality": float(np.median(1 - np.abs(x - 0.5) * 2)),
-            "motion": _activity(f, rel, ok, fps),
+            "motion": _activity(f, rel, ok, fps, ok & (conf >= KPT_FLOOR)),
             "kpt": float(np.median(conf.mean(1))),
             "passing": bool(traverse),
         }
