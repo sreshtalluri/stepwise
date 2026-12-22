@@ -85,6 +85,10 @@ A follow-up used the same hosted lesson with timing diagnostics visible. The old
 
 ### Current hosted suite and source checks
 
+On `eccbaec`, a fresh phone WebKit session uploaded a 33.077 s portrait duet with its original music. The first playable frame appeared after 12.5 s, counts after 42.2 s, two dancers after 47.6 s and the shared routine’s 3D model after about 156 s. The estimated tempo was 120.01 BPM. Count 1 landed at 1.1005 s, close to the existing 1.101 s label. The recording has a pickup on counts 7–8. This check reused a labelled recording.
+
+With `248cc31`, the same lesson opened without an invite in desktop Chromium, phone WebKit and the Pixel 7 browser profile. In the lead dancer’s **Moves** list, 34 of 35 steps had enough observed points to draw a key pose. Step 2 looped from 1.10 to 2.10 s at half speed. **Freeze pose** showed both hands raised at 1.20 s. All three profiles switched dancers, zoomed in, displayed Back, joined two moves and kept a learned mark after reloading. The iPhone 17 Pro simulator also exercised the step list, dancer picker, mirror, beat stepping, Back and rotation in Safari. The runs were silent. A listener still needs to check perceived timing on hardware.
+
 The automated link tests use stand-ins for the third-party player APIs, including blocked, late and failed responses. One case held ten JavaScript files until after a link was pasted, then verified the form accepted the paste.
 
 Separate silent runs used the providers' actual players without creating cloud jobs. A TikTok short link opened in the app, followed by a tap in the native player, setting 1, stepping a beat and marking a loop. Chromium completed three restarts and WebKit four. On both phone profiles the [YouTube API example](https://developers.google.com/youtube/iframe_api_reference) played at half speed. A paused beat step on a 120 BPM grid advanced 0.5 seconds of media, and the full eight-count loop repeated.
@@ -106,12 +110,12 @@ All 11 audio checks passed at `90565cd`. The hosted tests used a generated 100 B
 
 ## Coverage and isolation
 
-- At `90565cd`, all 51 hosted journeys passed, 17 each on desktop Chromium, WebKit emulating a 375 × 667 touch screen and Chromium emulating a Pixel 7. Layout checks include 320 × 568, 667 × 320 and 1920 × 1080. Automated axe checks sample the main pages and dialogs.
+- At `248cc31`, all 54 hosted journeys passed, 18 each on desktop Chromium, WebKit emulating a 375 × 667 touch screen and Chromium emulating a Pixel 7. Layout checks include 320 × 568, 667 × 320 and 1920 × 1080. Automated axe checks sample the main pages and dialogs. The link field showed one outline with the iOS keyboard visible. Tabbing to the submit button moved the outline to the button.
 - A separate Firefox 162 release build passed a paused seek, two half-speed loop wraps, Mirror and Back. Earlier in the trial, Safari in the iOS 26.5 Simulator passed practice checks on iPhone SE, iPhone 17 Pro and iPad mini profiles. These are software checks. They do not establish support for every browser, phone or headset.
-- The trial passed 220 web unit tests, 28 navigation tests, 23 TypeScript contract tests, 28 Python contract tests, 52 beat tests, 80 motion pipeline tests and 383 API tests. The final player build and web typecheck passed. The API run included a local Postgres instance and a real three-minute analysis file. It skipped the three opt-in live network tests, which passed separately.
+- The trial passed 225 web unit tests, 28 navigation tests, 23 TypeScript contract tests, 28 Python contract tests, 52 beat tests, 80 motion pipeline tests and 383 API tests. The final player build and web typecheck passed. The API run included a local Postgres instance and a real three-minute analysis file. It skipped the three opt-in live network tests, which passed separately.
 - The Worker serves the sample video with byte ranges. A request for bytes 200–349 returned exactly 150 bytes with status 206. A direct cloud request without an invite returned 403. The preview has a separate processing allowance of 12 dispatches per UTC day.
 - The December 21 billing check showed about $1.76 in Modal staging usage from December 11 onward. The trial used nine lesson uploads and one additional dancer request. The December 21 composite accounted for about $0.17 of staging usage including the access checks.
-- All nine trial uploads were removed, including one through the mobile removal dialog. The API returned 410 across 67 lesson and asset endpoints and 40 previously working signed media links returned 404. For the last job, five previously saved links also returned 404. The isolated bucket was empty, no trial media remained in the upload or results volumes, and nine deletion records remained.
+- All nine initial uploads were removed, including one through the mobile removal dialog. The API returned 410 across 67 lesson and asset endpoints and 40 previously working signed media links returned 404. For the last job, five previously saved links also returned 404. At that point the isolated bucket was empty, no trial media remained in the upload or results volumes, and nine deletion records remained. The subsequent unlisted duet was kept for the owner's phone trial. Remove it after testing using **Lesson options → Report or remove video**.
 
 ### Repeat the browser checks
 
