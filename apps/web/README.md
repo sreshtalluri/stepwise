@@ -8,6 +8,7 @@ renders it beside the source video.
 ```bash
 npm install
 npm run assets   # REQUIRED FIRST — builds the dev GLB/video/JSON into public/fixtures
+npm run assets:counts  # optional, enables on-device refinement before starting Next
 npm run dev      # http://localhost:3000
 npm test         # pure-logic checks in lib/
 ```
@@ -18,6 +19,37 @@ for the stand-in videos; without it the 3D still works and the videos are skippe
 
 Three lessons are wired up: `/lesson/good-lesson`, `/lesson/failure-lesson`,
 `/lesson/two-dancers`.
+
+## On-device counts
+
+The local player starts with `lib/quickPulse.ts`. **Refine counts on device**
+loads an optional Web Worker from the site's own origin. The model and WASM
+runtime total about 25 MB. Audio stays in the browser. Reopening the same file
+with the same music and offset reuses the numeric grid. Manual edits win over
+either estimate. The full cloud pipeline uses the [Python detector](../../packages/beat-detect/README.md).
+
+`npm run cf:build` includes the optional assets. For development, rerun
+`npm run assets:counts` after changing worker sources. Restart Next if the
+worker became available after startup. The build verifies pinned downloads
+and puts the model and license notices in the ignored `public/device-counts/`
+directory. A plain build without those assets still offers quick counts.
+
+To replace the model, adapt `lib/deviceModel.ts` to return two 50 Hz logit
+tracks and change the pinned asset in `scripts/build-device-counts.mjs`
+and its URL in `lib/deviceDetector.worker.ts`. If the model needs different
+features, update `lib/deviceMel.ts`. The grid fitter and the choice of
+1 versus 5 live in `lib/devicePulse.ts`. Bump the timing cache version in
+`lib/deviceTiming.ts` and its cleanup entry in `lib/myLessons.ts` when a
+different estimate should replace saved suggestions. Keep human edits intact.
+
+With permission to use the matching local recordings in `~/.stepwise-clips`,
+compare tempo, bar and eight against the project's existing labels. This
+requires ffmpeg and generated detector assets. The script prints aggregates.
+
+```sh
+node --import tsx scripts/measure-device-counts.mjs --cuts
+STUDIO_DEVICE_COUNTS=1 STUDIO_PROFILES=desktop,phone,android npm run test:browser
+```
 
 ## The parts worth knowing
 

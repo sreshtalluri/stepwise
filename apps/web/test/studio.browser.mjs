@@ -11,6 +11,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { installSilentAudio } from "./silentAudio.mjs";
 
 const origin = process.env.STUDIO_URL || "http://127.0.0.1:3036";
+const withModel = process.env.STUDIO_DEVICE_COUNTS === "1";
 const sample = "/lesson/side-to-side";
 const mp4 = fileURLToPath(new URL("../public/sample/side-to-side.mp4", import.meta.url));
 
@@ -654,6 +655,115 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.ok(Math.abs(bpm - (song ? 120 : 100)) < 1, "detected " + bpm + " BPM");
       await press("Done");
       assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("practice.wav")), false);
+    });
+
+    test("optional on-device detector loads on request, then reuses only timing", {
+      skip: !withModel, timeout: 160000,
+    }, async () => {
+      const assets = [];
+      context.on("request", request => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/device-counts/")) assets.push(url);
+      });
+      const open = async () => {
+        await visit("/upload");
+        await page.getByLabel("Choose video file", { exact: true }).first().setInputFiles(mp4);
+        await press("Practice on this device");
+        await ready(page);
+      };
+      await open();
+      const action = /^Refine counts on device/;
+      await button(page, action).waitFor();
+      await layout(page, true);
+      assert.equal(assets.length, 0);
+      await press(action);
+      const done = page.locator(".st-job:visible").filter({ hasText: "Counts refined" }).first();
+      await done.waitFor({ timeout: 125000 });
+      assert.ok(assets.some(url => url.pathname.endsWith(".onnx")));
+      assert.ok(assets.some(url => url.pathname.endsWith(".wasm")));
+      assert.ok(assets.every(url => url.origin === new URL(origin).origin));
+      const requests = assets.length;
+      const timing = async () => {
+        await press(/^Counts and timing/);
+        const tempo = parseFloat(await dialog().locator(".st-split>span").first().innerText());
+        const first = await dialog().locator(".st-time").first().innerText();
+        await press("Done");
+        assert.ok(Math.abs(tempo - 100) < .5);
+        return first;
+      };
+      const before = await timing();
+      assert.match(before, /0:00\.0[0-7]/, "the example starts on count 1, not the other bar");
+      await open();
+      await done.waitFor();
+      assert.equal(await timing(), before);
+      assert.equal(assets.length, requests);
+      assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("side-to-side.mp4")), false);
+      await visit("/upload");
+      await page.getByLabel("Choose video file", { exact: true }).first().setInputFiles(mp4);
+      await press("Add a song");
+      await page.getByLabel("Choose music file", { exact: true }).first().setInputFiles(clickTrack());
+      await press("Practice on this device");
+      await button(page, action).waitFor();
+      assert.equal(assets.length, requests, "replacement music must get fresh timing");
+    });
+
+    test("cancel, retry and set a manual 1 during a slow on-device result", { skip: !withModel }, async () => {
+      await page.addInitScript(() => {
+        const Worker = window.Worker;
+        window.delayed = [];
+        window.Worker = class {
+          constructor(url, options) {
+            if (!String(url).endsWith("/device-counts/worker.mjs")) return new Worker(url, options);
+            window.delayed.push(this);
+          }
+          postMessage() {
+            this.onmessage({ data: window.delayed.length === 2 ? { error: true } : { progress: .4 } });
+          }
+          terminate() { this.stopped = true; }
+        };
+      });
+      await visit("/upload");
+      await page.getByLabel("Choose video file", { exact: true }).first().setInputFiles(mp4);
+      await press("Practice on this device");
+      await ready(page);
+      const action = /^Refine counts on device/;
+      await press(action);
+      await press(/Finding counts.*Cancel/);
+      assert.ok(await page.evaluate(() => window.delayed[0].stopped));
+      await press(action);
+      await button(page, /^Retry count model/).waitFor();
+      await press(/^Counts and timing/);
+      assert.equal(parseFloat(await dialog().locator(".st-split>span").first().innerText()), 100);
+      await button(dialog(), /^Retry count model/)[mobile ? "tap" : "click"]();
+      await press("Set 1 exactly here");
+      const first = dialog().locator(".st-time").first();
+      const edited = await first.innerText();
+      await page.evaluate(() => window.delayed[2].onmessage({ data: { counts: {
+        bpm: 120, seconds_per_count: .5, count_one_s: 1.8, count_total: 25,
+        confidence: .9, count_one_confidence: .95, count_one_source: "detector",
+        phrase_contrast: .8, alternates: [], warnings: [],
+      } } }));
+      await layout(page, true);
+      assert.equal(await first.innerText(), edited);
+      assert.equal(parseFloat(await dialog().locator(".st-split>span").first().innerText()), 100);
+      await press("Reset counts");
+      assert.match(await first.innerText(), /0:01\.80/);
+      await press("Done");
+    });
+
+    test("unpreviewable video guidance, change file and local practice", async () => {
+      await visit("/upload");
+      await page.getByLabel("Choose video file", { exact: true }).first().setInputFiles({
+        name: "unsupported.mp4", mimeType: "video/mp4", buffer: Buffer.from("not a video"),
+      });
+      await page.getByText(/try an H\.264 MP4/).waitFor();
+      await button(page, "Create cloud lesson").waitFor();
+      assert.equal(await button(page, "Practice on this device").count(), 0);
+      const chooser = page.waitForEvent("filechooser");
+      await press("Change");
+      await (await chooser).setFiles(mp4);
+      await press("Practice on this device");
+      await ready(page);
     });
 
     test("one focus ring when entering a video link or tabbing to submit", async () => {

@@ -83,7 +83,8 @@ export default function Studio({ l }: { l: Lesson }) {
   const sheet = drawer ?? (l.pickerOpen ? "dancers" : null);
   const recovery = useRecovery(l, sheet === "recover");
   const missing = () => open("recover");
-  const status = recovery.notice ? <button className="st-job" onClick={missing}>{recovery.notice}</button> : l.status;
+  const status = recovery.notice ? <button className="st-job" onClick={missing}>{recovery.notice}</button> :
+    l.local && l.authored ? <span className="st-job">On device · Your timing</span> : l.status;
   const { number } = lead;
   const current = p.current;
   useWakeLock(l.playing || number !== null);

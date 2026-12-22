@@ -1,4 +1,5 @@
 import { execSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -56,6 +57,7 @@ export default {
    * ~/.stepwise-secrets/sentry.env sourced. No DSN -> Sentry stays off.
    */
   env: {
+    NEXT_PUBLIC_DEVICE_COUNTS: existsSync(path.join(APP_DIR, "public/device-counts/worker.mjs")) ? "1" : "0",
     NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN ?? process.env.SENTRY_DSN_WEB ?? "",
     NEXT_PUBLIC_STEPWISE_GIT_SHA: gitSha(),
   },

@@ -506,6 +506,7 @@
 .st-job {
   display: inline-flex; align-items: center; gap: 6px; color: var(--teal, #15685a); font-size: 13px; font-weight: 590; white-space: nowrap;
 }
+.st-refine { min-height: 28px; text-decoration: underline; text-underline-offset: 3px; }
 .st-job-dialog .st-dialog-body { font-size: 14px; font-weight: 500; }
 .st-job-dialog button { height: 40px; border-radius: 10px; padding-inline: 12px; background: var(--paper); font-weight: 570; font-size: 14px; }
 .st-job-dialog .st-soft { width: 100%; margin-top: 12px; }

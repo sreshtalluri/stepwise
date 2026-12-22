@@ -133,6 +133,7 @@ export function TimingTools({ l, close }: Props) {
       <h3>{status}</h3>
       <span>{tempo} BPM{grid.beatTimesS ? " · variable" : ""}</span>
     </div>
+    {l.local && !l.authored && l.status}
     <p>{l.countsFrom === "none" ? "These counts use a temporary tempo. Play and tap along to set your own." :
       "Listen for the start of an eight. If it falls on 5, swap the two bar starts."}</p>
     <Counts l={l}/>

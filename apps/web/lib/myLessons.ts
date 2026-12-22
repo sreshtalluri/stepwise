@@ -111,7 +111,7 @@ export function forgetLesson(id: string): void {
   try {
     const storage = window.localStorage;
     for (const prefix of [
-      "lesson-dancer.v1.", "lesson-everyone.v1.", "lesson-structure.v1.",
+      "lesson-dancer.v1.", "lesson-everyone.v1.", "lesson-structure.v1.", "device-timing.v1.",
       "lesson-full-speed.v1.", "lesson-full-speed.v2.", "lesson-loop-length.v1.", "reveal.",
     ]) storage.removeItem("stepwise." + prefix + id);
     const base = "stepwise.practice.v1." + id + ".";

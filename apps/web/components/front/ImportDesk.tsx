@@ -270,7 +270,10 @@ export default function ImportDesk({ compact = false }: { compact?: boolean }) {
       </div>
       {info && !invalidFile && !busy && <Preview key={videoUrl + songUrl} src={videoUrl} song={songUrl}
         duration={info.durationS} offset={Number(offset) || 0}/>}
-      {info === null && <p>Your browser can’t preview this file. Cloud processing can try to convert it.</p>}
+      {info === null && !invalidFile && <p>
+        This browser can’t play the file. Tap <b>Change</b> and try an H.264 MP4 for on-device practice.
+        {!cloudEnd && !sizeIssue && " A cloud lesson can try converting this video."}
+      </p>}
       {!invalidFile && !busy && <div className="im-song">
         <div>
           <Music2 size={17}/><span>{song ? song.name : "Video sound"}</span>

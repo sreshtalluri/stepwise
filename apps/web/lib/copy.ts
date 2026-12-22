@@ -654,7 +654,7 @@ export const privacy = {
     {
       heading: "Practicing without an upload",
       items: [
-        "Practice on this device uses your browser to play a file and estimate its tempo. The video and any added music stay in this tab. A short file identifier lets you reuse timing and notes when you choose the same file again.",
+        "Practice on this device plays your file and estimates the beat in your browser. If you refine the counts, your browser downloads a model and remembers the timing. The video and any added music stay in this tab. A short file identifier lets you reuse timing and notes when you choose the same file again.",
         "Practice with YouTube or TikTok opens that platform’s player. Your browser connects to the platform when you choose it. For a short TikTok link, the browser first asks TikTok for the post number. Stepwise saves your manual counts in this browser.",
       ],
     },

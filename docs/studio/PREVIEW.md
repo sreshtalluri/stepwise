@@ -23,9 +23,13 @@ permission to use. Anyone with a lesson link can open it or request removal.
 - Choosing a dancer preserves the playback position. A dancer who starts
   late may also have a **Jump to move** button. It pauses just before the
   estimated entry. Check the video if the entry is hidden or very brief.
-- On mobile, choose a file in the browser to practice on the device without
-  uploading it. Keep the tab open during practice. The sample is also available
-  without an invite or cloud access.
+- Choose **Practice on this device** to use a file without uploading it.
+  Keep the tab open during practice. For supported files, **Refine counts on
+  device** downloads a 25 MB model and runtime. You can keep practicing while
+  it works. Reopening the same video with the same music and offset restores
+  the refined timing when browser storage is available. **Counts and timing**
+  lets you swap 1 and 5 or set 1 at the current frame. Use a cloud lesson for
+  dancer selection, motion cues and 3D. The sample also works without an invite.
 - To try a link without an invite, paste a public TikTok or YouTube link and
   choose the platform's player. This connects your browser to the provider.
   Tap play in the video, then tap at least three beats. Pause at a downbeat

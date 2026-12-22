@@ -1,6 +1,7 @@
 "use client";
 
 import { alignSong } from "../../lib/localLesson";
+import { localAacTiming, sameAacTimeline } from "../../lib/aacTiming";
 
 import { useEffect, useRef } from "react";
 import {
@@ -175,10 +176,39 @@ function decode(ctx: AudioContext, urls: readonly string[]): Promise<Float32Arra
       }
       throw new Error("audio fetch failed");
     })()
-      .then((bytes) => new Promise<AudioBuffer>((ok, fail) => ctx.decodeAudioData(bytes, ok, fail)))
-      .then((buf) => {
-        const left = buf.getChannelData(0);
-        return [left, buf.numberOfChannels > 1 ? buf.getChannelData(1) : left];
+      .then(async (bytes) => {
+        // Only local media can have this mismatch. Read the timing before
+        // Web Audio takes ownership of the input. Cloud lessons have AAC-LC.
+        const timing = urls.length === 1 && urls[0].startsWith("blob:") ? localAacTiming(bytes) : null;
+        const decodeBuffer = (data: ArrayBuffer) => new Promise<AudioBuffer>((ok, fail) => ctx.decodeAudioData(data, ok, fail));
+        const size = bytes.byteLength;
+        let buf = await decodeBuffer(bytes);
+        let delay = timing?.delaySamples(buf.length, buf.sampleRate) ?? 0;
+        // Recover the attack on a clip that starts right on the beat. Bound
+        // the additional allocation like the local file path in /practice.
+        if (delay && timing && size + buf.length * buf.numberOfChannels * 4 <= 64*1024*1024) {
+          try {
+            const copy = await (await fetch(urls[0])).arrayBuffer();
+            const extra = timing.restoreStart(copy, buf.sampleRate);
+            if (extra > 0 && extra <= delay) {
+              const retry = await decodeBuffer(copy);
+              if (retry.numberOfChannels === buf.numberOfChannels && retry.sampleRate === buf.sampleRate &&
+                  sameAacTimeline(buf.getChannelData(0), retry.getChannelData(0), extra, buf.sampleRate)) {
+                buf = retry;
+                delay -= extra;
+              }
+            }
+          } catch { /* Keep the first decode and pad any missing beginning. */ }
+        }
+        const channel = (i: number) => {
+          const samples = buf.getChannelData(i);
+          if (!delay) return samples;
+          const aligned = new Float32Array(samples.length + delay);
+          aligned.set(samples, delay);
+          return aligned;
+        };
+        const left = channel(0);
+        return [left, buf.numberOfChannels > 1 ? channel(1) : left];
       });
     p.catch(() => { if (decoded.get(url) === p) decoded.delete(url); });
     // Keep strict-mode remounts cheap without retaining the uncompressed

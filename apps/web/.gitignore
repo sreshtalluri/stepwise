@@ -13,3 +13,4 @@ app/fonts/*.woff2
 # The sample film and poster are original. Rebuild motion with npm run assets.
 !public/sample/side-to-side.mp4
 public/sample/side-to-side.json
+/public/device-counts/

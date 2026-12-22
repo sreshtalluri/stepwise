@@ -61,7 +61,7 @@ test("forgetting a lesson clears all of its notebooks without touching a similar
   const { forgetLesson, wasForgotten } = await import("./myLessons");
   const keys = [
     "stepwise.practice.v1.job_a.1", "stepwise.practice.v1.job_a.beat", "stepwise.lesson-structure.v1.job_a",
-    "stepwise.lesson-full-speed.v2.job_a", "stepwise.lesson-dancer.v1.job_a",
+    "stepwise.lesson-full-speed.v2.job_a", "stepwise.lesson-dancer.v1.job_a", "stepwise.device-timing.v1.job_a",
   ];
   const preserved = ["stepwise.practice.v1.job_aa.1","stepwise.click-volume.v1"];
   const values = new Map([...keys, ...preserved].map(k => [k,"test"]));

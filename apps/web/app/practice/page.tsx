@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useDeviceCounts } from "./useDeviceCounts";
 import dynamic from "next/dynamic";
 import LessonLoading from "../../components/LessonLoading";
 import StateScreen from "../../components/StateScreen";
+import { loadDeviceTiming, saveDeviceTiming } from "../../lib/deviceTiming";
 import { localInput, setLocalInput } from "../../lib/localLesson";
 import { MAX_SECONDS } from "../../lib/submit";
 import { localKey, probeVideo, type VideoInfo } from "../../lib/video";
@@ -20,6 +22,12 @@ export default function PracticePage() {
   const [failure, fail] = useState("");
   const [counts, setCounts] = useState<MotionResult["proposed_counts"]>();
   const [listening, setListening] = useState(false);
+  const [audio, setAudio] = useState<Awaited<ReturnType<typeof localChannels>> | null>(null);
+  const refine = useDeviceCounts(audio, (result) => {
+    if (lesson) saveDeviceTiming(lesson.id, result);
+    setCounts(result);
+    setAudio(null);
+  });
   useEffect(() => {
     const input = localInput();
     if (!input) {
@@ -57,6 +65,15 @@ export default function PracticePage() {
       }
       if (ctrl.signal.aborted) return;
       if (song) setLesson(session);
+      if (process.env.NEXT_PUBLIC_DEVICE_COUNTS === "1" && metadata.durationS >= 3.5) {
+        const saved = loadDeviceTiming(id, metadata.durationS);
+        if (saved) {
+          setCounts(saved);
+          setListening(false);
+          return;
+        }
+        setAudio(channel);
+      }
       const finish = () => { clearTimeout(timeout); setListening(false); worker?.terminate(); };
       try {
         worker = new Worker(new URL("../../lib/quickPulse.worker.ts", import.meta.url), { type: "module" });
@@ -87,9 +104,10 @@ export default function PracticePage() {
   if (failure) return <StateScreen pose="ready" title="Open a video" body={failure}
     action={{ label: "Choose a video", href: "/upload" }}/>;
   if (!lesson) return <LessonLoading/>;
+  const status = listening ? <span className="st-job">Listening on this device…</span> :
+    counts?.count_one_source === "detector" ? <span className="st-job" role="status">On device · Counts refined</span> :
+    refine ?? <span className="st-job">{counts ? "On this device · Check count 1" : "On this device · Set the beat"}</span>;
   return <LessonViewer lessonId={lesson.id} title={lesson.title} videoUrl={lesson.url}
     audioUrl={lesson.song} local nativeAudio={lesson.native} doc={null} glbUrls={[]}
-    meta={{ ...lesson.metadata, counts }} status={<span className="st-job">
-      {listening ? "Listening on this device…" : counts ? "On this device · Check count 1" : "On this device · Set the beat"}
-    </span>}/>;
+    meta={{ ...lesson.metadata, counts }} status={status}/>;
 }
