@@ -24,7 +24,9 @@ if (dsn) {
     release: process.env.NEXT_PUBLIC_STEPWISE_GIT_SHA || undefined,
     environment: process.env.NODE_ENV,
     sendDefaultPii: false,
-    // Errors only: no tracing, no replay. Replay would record the paste box.
+    // The default BrowserSession integration also sends a report on
+    // ordinary navigation. Keep error capture without tracking visits.
+    integrations: (defaults) => defaults.filter((item) => item.name !== "BrowserSession"),
     tracesSampleRate: 0,
     beforeSend: (event) => scrub(event, origin),
     beforeBreadcrumb: (crumb) => scrub(crumb, origin),

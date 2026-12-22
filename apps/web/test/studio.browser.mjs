@@ -172,7 +172,9 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       page.setDefaultTimeout(15000);
       page.setDefaultNavigationTimeout(45000);
       page.on("pageerror", (e) => errors.push(e.message));
-      await page.route("**/api/**", async (route) => {
+      // External error reports also use /api/. The context intercepts
+      // those separately so they can never reach the reporting service.
+      await page.route(new URL("/api/**", origin).href, async (route) => {
         const request = route.request();
         if (["GET", "HEAD"].includes(request.method())) return route.continue();
         errors.push("Unexpected " + request.method() + " " + new URL(request.url()).pathname);
@@ -186,6 +188,10 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
     after(async () => browser?.close());
 
     test("home sample, paused seek before first play, lesson and keyboard", async () => {
+      let reports = 0;
+      page.on("request", (req) => {
+        if (new URL(req.url()).hostname.endsWith(".sentry.io")) reports++;
+      });
       await visit("/");
       await press("Preview count 4");
       await page.waitForFunction(() => {
@@ -218,6 +224,7 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await press("Reset counts");
       assert.equal(await button(page, "Reset counts").isEnabled(), false);
       await press("Done");
+      assert.equal(reports, 0, "ordinary navigation should send no browser error or session reports");
     });
 
     test("home controls wait for hydration, then seek count four", async () => {
