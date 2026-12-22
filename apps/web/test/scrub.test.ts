@@ -4,6 +4,21 @@ import assert from "node:assert/strict";
 import { scrub, scrubText } from "../lib/scrub";
 
 const ORIGIN = "https://stepwise.example";
+test("navigation breadcrumbs drop query strings, fragments and source IDs", () => {
+  const out = scrub({
+    breadcrumbs: [
+      { data: { from: "/?source=private", to: "/lesson/example?sync=1#private" } },
+      { data: { from: "/watch/tiktok/7301234567890123456#private", to: "../upload?private" } },
+      { data: { from: "./lessons#private", to: "//example.invalid/path?private" } },
+    ],
+  }, ORIGIN);
+  assert.deepEqual(out.breadcrumbs.map(b => b.data), [
+    { from: "/", to: "/lesson/example" },
+    { from: "/watch/tiktok/[id]", to: "../upload" },
+    { from: "./lessons", to: "[url]" },
+  ]);
+});
+
 test("player routes keep the provider but drop the source video ID", () => {
   assert.equal(scrubText(ORIGIN + "/watch/tiktok/7301234567890123456?share=1", ORIGIN), ORIGIN + "/watch/tiktok/[id]");
   assert.equal(scrubText("/watch/1234-abC_89", ORIGIN), "/watch/[id]");

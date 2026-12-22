@@ -130,7 +130,7 @@ async function measure(browser, rate, touch, race = false, length = 2) {
   try {
     await installSilentAudio(context, instrument);
     const page = await context.newPage();
-    await page.route("**/api/**", (route) => {
+    await page.route(new URL("/api/**", origin).href, (route) => {
       const req = route.request();
       assert.equal(req.method(), "GET");
       switch (new URL(req.url()).pathname.split("/").pop()) {
