@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { ArrowLeftRight, Clock3, ChevronLeft, ChevronRight, Fingerprint, Minus, Pause, Play, Plus, Repeat2, RotateCcw, TrendingUp } from "lucide-react";
-import { countAtTime, gridFromTaps, normalizeStructure, retempo, setCountOne, timeOfCount } from "../../../../packages/navigation/src/core";
-import { SPEED_PRESETS, speedText, loopLength } from "../../lib/lessonEngine";
-import { clock, fromSeconds, MIN_LOOP_S } from "../../lib/transport";
+import { ArrowLeftRight, Clock3, Download, Fingerprint, Minus, Pause, Play, Plus, RotateCcw, TrendingUp } from "lucide-react";
+import { gridFromTaps, normalizeStructure, retempo, setCountOne } from "../../../../packages/navigation/src/core";
+import { SPEED_PRESETS, speedText } from "../../lib/lessonEngine";
+import { clock } from "../../lib/transport";
+import { firstOneTime, timingExample } from "../../lib/timingExample";
 import { Counts } from "./Timeline";
 import type { Lesson } from "../LessonViewer";
 
@@ -28,69 +29,6 @@ export function SpeedTools({ l, close }: Props) {
   </div>;
 }
 
-export function LoopTools({ l, close }: Props) {
-  const { grid } = l.structure;
-  const [a,b] = l.loopTimes ?? [0, l.endS];
-  const [error, setError] = useState("");
-  const [first, setFirst] = useState<number | null>(null);
-  function set(start: number, end: number) {
-    start = Math.max(0, start);
-    end = Math.min(l.endS, end);
-    if (!Number.isFinite(start + end) || end - start < MIN_LOOP_S - 1e-6) {
-      setError("End the loop at least 0.12 seconds after it starts.");
-      return;
-    }
-    setError("");
-    setFirst(null);
-    l.setLoop(fromSeconds(grid, start, end), { via: "marker" });
-  }
-  return <div className="st-fields">
-    <div>
-      <h3>Loop counts</h3>
-      <p>Choose a length around the current beat.</p>
-    </div>
-    <div className="st-tabs" role="group" aria-label="Loop length in beats">
-      {[1,2,4,8,16].map((n) => <button key={n} aria-pressed={!!l.loop && Math.abs(loopLength(l.loop) - n) < 1e-5}
-        onClick={() => { setFirst(null); l.setLoopLen(n); }}>{n}</button>)}
-      <button aria-pressed={!!l.loop && a === 0 && b === l.endS} onClick={() => set(0,l.endS)}>All</button>
-    </div>
-    {l.loopTimes && <div className="st-row">
-      <button className="st-soft" disabled={a <= .001} onClick={() => l.stepLoop(-1)}><ChevronLeft size={16}/>Previous</button>
-      <button className="st-soft" disabled={b >= l.endS - .001} onClick={() => l.stepLoop(1)}>Next<ChevronRight size={16}/></button>
-    </div>}
-    <div>
-      <h3>Choose exact times</h3>
-      <p>Move the playhead, set A, then move it again and set B.</p>
-    </div>
-    <div className="st-row">
-      <button className="st-soft" onClick={l.togglePlay} aria-label={l.playing ? "Pause clip" : "Play clip"}>{l.playing ? <Pause size={15}/> : <Play size={15}/>}</button>
-      <input aria-label="Loop marker position" type="range" min={0} max={l.endS} value={l.displayTime} step={0.01}
-        onInput={(e) => { l.pause(); l.jump(e.currentTarget.valueAsNumber); }}/>
-      <span>{clock(l.displayTime,true)}</span>
-    </div>
-    <div className="st-row">
-      <button className="st-soft" aria-pressed={first != null} onClick={() => {
-        l.setLoop(null);
-        setError("");
-        setFirst(l.timeRef.current);
-      }}>Set A {first != null ? clock(first,true) : ""}</button>
-      <button className="st-soft" disabled={first == null && !l.loop} onClick={() => set(first ?? a, l.timeRef.current)}>Set B</button>
-    </div>
-    {l.loopTimes && [a,b].map((t, i) =>
-      <div className="st-row" key={i}>
-        <span>{i ? "B" : "A"} · {clock(t, true)}</span>
-        {[-1,1].map((d) => <button key={d} className="st-soft" aria-label={(i ? "End" : "Start") + (d < 0 ? " 50ms earlier" : " 50ms later")}
-          onClick={() => i ? set(a, b+.05*d) : set(a+.05*d, b)}>{d < 0 ? "−" : "+"}50 ms</button>)}
-      </div>
-    )}
-    {error && <p role="alert">{error}</p>}
-    <div className="st-row">
-      <button disabled={!l.loop && first === null} className="st-soft" onClick={() => { l.setLoop(null); close(); }}>Clear loop</button>
-      <button className="st-action" disabled={!l.loop} onClick={() => { l.seek(a); l.play(); close(); }}><Repeat2 size={18}/>Play loop</button>
-    </div>
-  </div>;
-}
-
 export function bpm(l: Lesson) { return Number((60 / l.structure.grid.secondsPerCount).toFixed(1)); }
 
 export function TimingTools({ l, close }: Props) {
@@ -99,7 +37,16 @@ export function TimingTools({ l, close }: Props) {
   const [input, setInput] = useState("");
   const [error, setError] = useState("");
   const tempo = bpm(l);
-  const first = timeOfCount(grid, 1 + 8 * Math.ceil((countAtTime(grid, -.02) - 1)/8));
+  const first = firstOneTime(grid);
+  function download() {
+    const example = timingExample(grid, l.suggestion, l.endS);
+    if (!example) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(example, null, 2)], { type: "application/json" }));
+    a.download = "stepwise-timing.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  }
   const status = l.authored ? "Your timing" : l.countsFrom === "none" ? "Set the beat" :
     l.countsFrom === "weak" ? "Beat needs checking" : l.oneChecked ? "Count 1 checked" : l.oneUnsure ? "Check count 1" : "From the music";
   const tap = () => {
@@ -176,6 +123,13 @@ export function TimingTools({ l, close }: Props) {
       <button className="st-soft" aria-pressed={l.showAnds} onClick={() => l.setShowAnds(!l.showAnds)}>Show “&amp;”</button>
       <button className="st-soft" aria-pressed={l.clickOn} onClick={() => l.setClickOn(!l.clickOn)}>Metronome</button>
     </div>
+    {l.authored && first < l.endS && <details>
+      <summary>Export this timing correction</summary>
+      <div className="st-fields">
+        <p>Download your counts and any suggested timing for review. The file leaves out the audio, video and lesson link. You choose whether to share it.</p>
+        <button className="st-soft" onClick={download}><Download size={16}/>Download timing example</button>
+      </div>
+    </details>}
     <div className="st-row">
       <button className="st-soft" disabled={!l.authored} onClick={() => { l.resetCounts(); setTaps([]); }}><RotateCcw size={16}/>Reset counts</button>
       <button className="st-action" onClick={close}>Done</button>

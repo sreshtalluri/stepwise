@@ -114,6 +114,33 @@ python evaluation/measure_groups.py "$HOME/.stepwise-clips" \
 
 Each case uses ten seconds at 15 fps. Three scenes use a 3 × 3 grid of tiles. One has eight moving copies and one static person. Another gives half of the moving tiles different choreography. The third has only stationary poses. A fourth scene lines up four copies of a real duet. Small exposure and timing differences between copies test grouping across a slight delay. The test checks membership by screen position and ignores which dancer was chosen to lead. A waiting case builds a 34-second detection timeline in memory from a ten-second composite with the same three tracked bodies in both controls. The moving lead continues, another dancer performs a four-second solo after 15 seconds of standing and then holds still, and a spectator moves for 0.6 seconds. The positive control yields two routines. The negative control removes the solo and yields one routine. Six CPU cases passed. No videos are written or uploaded. These constructed scenes leave natural crowds, moving cameras and serious occlusions for separate review.
 
+## Review count 1 corrections
+
+After setting the downbeat in a lesson, open **Counts and timing** and expand
+**Export this timing correction**. **Download timing example** saves one JSON
+file on the device. It contains clip duration, the current suggested timing
+when available, and the timing the learner chose. Each grid records the first
+visible 1 and seconds per count, plus measured beat times for variable tempo.
+The file excludes links, lesson and file IDs, names, media and pose data.
+
+Review files locally from the repository root.
+
+```sh
+python3 evaluation/review_timing.py /path/to/stepwise-timing*.json
+python3 -m unittest evaluation.test_review_timing
+```
+
+The report separates 1 and 5 swaps from other shifts within an eight. It
+checks the distance to the nearest suggested beat using a 70 ms tolerance
+and flags tempo changes over 2%. These are review thresholds. A tempo edit
+can also change which beat lands on 1.
+
+Keep volunteered examples separate from the owner-labelled evaluation set.
+People are more likely to export a difficult clip. Confirm a correction
+against a recording you have permission to use before using it as a label.
+The download and review tool send nothing to the service and leave the
+detector weights unchanged.
+
 ## Independent timing check
 
 [Google's Groove MIDI Dataset v1.0.0](https://magenta.withgoogle.com/datasets/groove) is licensed CC BY 4.0. Its human drummers play electronic kits, with synthesized audio recordings and MIDI metronome ticks. The evaluation uses one native-speed excerpt up to 24 seconds, beginning at 18% of each eligible performance. One-to-one beat and bar matches within 70 ms count as hits. These MIDI references do not label which bar a dancer would call count 1 of an eight. Possible overlap with detector training data is unknown.

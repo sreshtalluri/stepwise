@@ -105,8 +105,14 @@
   .import-desk :is(.im-upload,.im-link) { min-height: 50px; }
   .im-or { padding-block: 7px; }
   .im-link button { height: 36px; width: 36px; }
-  .im-modal { width: 100%; max-height: 93dvh; margin: auto 0 0; border-radius: 20px 20px 0 0; }
-  .im-modal .im-setup { padding-bottom: max(21px, env(safe-area-inset-bottom)); }
+  .im-modal {
+    width: 100%; max-height: min(93dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 12px));
+    margin: auto 0 0; border-radius: 20px 20px 0 0; background: var(--white);
+  }
+  .im-modal .im-setup {
+    border-radius: inherit;
+    padding-bottom: calc(21px + env(safe-area-inset-bottom, 0px));
+  }
   .im-setup { --space: 16px; }
   .im-page > section { margin-block-start: 30px; }
   .im-facts { margin-top: 17px; gap: 5px 10px; font-size: 12px; }

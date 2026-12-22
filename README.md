@@ -1,40 +1,36 @@
 # stepwise
 
-This checkout is the `codex/practice-studio` trial. The [live app](https://stepwise.sreshta-talluri.workers.dev)
-remains available for comparison. The [preview](https://stepwise-studio.sreshta-talluri.workers.dev) has its own
-Worker, Modal staging environment, storage and quota. See the [preview guide](docs/studio/PREVIEW.md)
-and [validation notes](docs/studio/VALIDATION.md).
+[Open Stepwise](https://stepwise.sreshta-talluri.workers.dev) on a phone or
+computer. The [sample lesson](https://stepwise.sreshta-talluri.workers.dev/lesson/side-to-side)
+works without an account, an upload or an invite.
 
 ## Try it
 
-- On a phone or computer, open the [sample lesson](https://stepwise-studio.sreshta-talluri.workers.dev/lesson/side-to-side). It
-  plays in the browser and does not need an account or cloud job.
-- Choose a local video for on-device practice to keep it on that device. This
-  path works independently of preview cloud access. On mobile, use the browser's
-  file picker and keep the page open while practicing.
-- Paste a public TikTok or YouTube link and choose **Practice with TikTok** or
-  **Practice with YouTube** to use the site's own player without an invite.
-  Tap the tempo, set count 1 and repeat a section. If playback is restricted
-  or you need precise slow motion, use a video file you have permission to use.
-- For a cloud lesson, choose a clip up to 180 seconds or paste a supported link.
-  Enter the trial invite code. Cloud processing proposes counts, suggests
-  steps from movement and groups dancers by routine. It reconstructs up to
-  six different routines in 3D. You can also select individual dancers in the
-  video and ask to include a missed dancer. Anyone with a lesson link can open it.
+- Choose a video for **Practice on this device** to keep the video and any
+  added music in your browser. Keep the tab open while practicing.
+- Paste a public TikTok or YouTube link to practice in the platform’s own
+  player. Tap the tempo, set count 1 and drag across counts to repeat them.
+  Use a file for more precise seeking and speed control.
+- For a full cloud lesson, choose a clip up to three minutes long. File uploads
+  are open within service quotas. Importing a supported link requires an invite.
+  Cloud processing proposes counts, suggests steps from movement and groups
+  dancers by routine. Up to six routines get a 3D view. Other dancers can be
+  selected on video. Anyone with a lesson link can open it or request removal.
+- Open **Loop**, choose an eight and tap **1 → next 1**, then **Play loop**.
+  Drag the handles to repeat a shorter passage. **Exact time** lets you place
+  markers between beats. Adjust count 1 under **Counts and timing**.
 
-## Compare the trial
+## Testing
 
-Use the same rights-cleared clip on the live app and preview, with the same
-device, orientation and playback setup. Compare time to usable controls and
-time to finished 3D separately. Check routine selection, count 1, loop and
-speed controls, dancer views and how much correction each lesson needs. Follow
-the [comparison protocol](docs/studio/PLAN.md#comparison-protocol) and record
-results and limits in the [validation notes](docs/studio/VALIDATION.md).
+The [isolated preview](https://stepwise-studio.sreshta-talluri.workers.dev)
+has its own Worker, Modal environment, storage and quota. All preview cloud
+processing requires an invite. See the [test guide](docs/studio/PREVIEW.md),
+[validation notes](docs/studio/VALIDATION.md) and [production runbook](docs/DEPLOYMENT.md).
 
 ## System overview
 
 The app turns a one-camera dance clip into a practice view alongside the
-original video. The preview combines a synchronized player, video practice,
+original video. The practice studio combines a synchronized player, video practice,
 count and loop editing, and optional 3D reconstruction. A single camera cannot
 reliably recover body parts hidden by another dancer or outside the frame.
 The 3D view is an estimate (`docs/DESIGN.md` §7h).
@@ -58,7 +54,7 @@ The 3D view is an estimate (`docs/DESIGN.md` §7h).
 ## Original production measurements
 
 The figures below describe the earlier production pipeline and small historical
-samples. See the [validation notes](docs/studio/VALIDATION.md) for the current trial.
+samples. See the [validation notes](docs/studio/VALIDATION.md) for the studio benchmarks.
 
 These numbers come from `docs/research/pipeline-latency.md` and the commit
 messages cited. The samples are small, so read them as a few real runs and not

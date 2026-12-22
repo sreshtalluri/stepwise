@@ -690,6 +690,7 @@ export const privacy = {
       items: [
         // lib/myLessons.ts, lib/structure.ts, lib/reveal.ts — localStorage, never sent
         "Your browser keeps the links and thumbnails in My lessons, timing edits, practice steps, progress and sound settings. Clearing this site’s browser data deletes them. An invite code used for processing is saved in this tab for retries.",
+        "If you download a timing correction, the file contains the duration, your counts and any suggested timing. It leaves out the video, audio and lesson link. You decide whether to share the file.",
         // LessonLoader 410 -> forgetLesson
         "If a lesson is removed, its entry leaves My lessons the next time its link is opened on this device.",
       ],

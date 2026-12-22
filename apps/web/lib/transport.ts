@@ -46,7 +46,8 @@ export function shiftedLoop(grid: CountGrid, loop: LoopSpan, delta: number, endS
 }
 
 export function clock(t: number, precise = false) {
-  const ticks = Math.max(0, Math.floor(t * 100 + 1e-5));
+  // The final sample is sometimes exactly a microsecond before the cut.
+  const ticks = Math.max(0, Math.floor(t * 100 + .00011));
   const s = Math.floor(ticks / 100);
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") +
     (precise ? "." + String(ticks % 100).padStart(2, "0") : "");

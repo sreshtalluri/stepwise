@@ -6,6 +6,8 @@ import { ArrowLeft, ArrowRight, ChevronsLeft, ChevronsRight, ExternalLink, Pause
 import { Lockup } from "./brand/Mark";
 import { countAtTime, gridFromTaps, nudgeCountOne, setCountOne, startingStructure, tapOnOne, timeOfCount } from "../../../packages/navigation/src/core";
 import { clock, strideTo } from "../lib/transport";
+import { loopReadout } from "../lib/beatLoop";
+import { useCountDrag } from "./lesson/useCountDrag";
 import { load, save } from "../lib/structure";
 import { tikTokPlayer } from "../lib/tikTokPlayer";
 import "./embed.css";
@@ -237,7 +239,12 @@ function PracticeSession({ id, provider, retry }: Video & { retry(): void }) {
     repeat(start, t);
   }
   const c = Math.floor(countAtTime(grid, time) + 1e-6);
-  const one = 1 + 8 * Math.floor((c - 1) / 8);
+  const { first: one, preview, handlers } = useCountDrag(c, span => {
+    const a = Math.max(0, timeOfCount(grid, span.startCount));
+    const b = Math.min(duration, timeOfCount(grid, span.endCount + 1));
+    if (b - a >= .5) repeat(a, b);
+    else setMessage("Drag across at least half a second of music.");
+  });
   // The clip may start or end partway through an eight.
   const first = Math.max(0, timeOfCount(grid, one));
   const following = Math.min(duration, timeOfCount(grid, one + 8));
@@ -260,9 +267,15 @@ function PracticeSession({ id, provider, retry }: Video & { retry(): void }) {
       {!error && <>
         {waiting && !(slow && loading) && <p className="watch-start" role="status">Tap play in the TikTok video first to start practicing.</p>}
         <fieldset disabled={!ready || waiting}>
-          <div className="watch-count" aria-label="Beat numbers">
-            {Array.from({length:8},(_,i) => <button key={i} disabled={!duration || timeOfCount(grid,one+i)<0 || timeOfCount(grid,one+i)>=duration}
-              aria-current={c===one+i ? "true" : undefined} onClick={()=>goTo(timeOfCount(grid,one+i))}>{i+1}</button>)}
+          <div className="watch-count" role="group" aria-label="Tap a beat or drag to loop counts">
+            {Array.from({length:8},(_,i) => {
+              const n = one + i, t = timeOfCount(grid,n);
+              const selected = preview ? n >= preview.startCount && n <= preview.endCount :
+                start != null && end != null && t >= start - 1e-5 && t < end - 1e-5;
+              return <button key={n} disabled={!duration || t < 0 || t >= duration}
+                data-loop={selected} aria-current={c===n ? "true" : undefined}
+                {...handlers(n, () => goTo(t))}>{i+1}</button>;
+            })}
           </div>
           <div className="watch-row">
             <button aria-label="Previous beat" disabled={!duration} onClick={() => jump(-1)}><ArrowLeft size={19}/></button>
@@ -277,7 +290,8 @@ function PracticeSession({ id, provider, retry }: Video & { retry(): void }) {
               <Repeat2 size={17}/>{start == null ? "Set A" : end == null ? "Set B" : "Clear loop"}
             </button>
           </div>
-          {start!=null && <p>{clock(start,true)} – {end!=null ? clock(end,true) : "Seek to the end of your loop and set B."}</p>}
+          {start!=null && <p>{end != null && <b>{loopReadout(grid,[start,end],duration).text} · </b>}
+            {clock(start,true)} – {end!=null ? clock(end,true) : "Seek to the end of your loop and set B."}</p>}
           {message && <p role="status">{message}</p>}
           <div className="watch-row">
             <span>{authored ? Math.round(60/grid.secondsPerCount)+" BPM" : "Set tempo"}</span>
@@ -301,7 +315,7 @@ function PracticeSession({ id, provider, retry }: Video & { retry(): void }) {
             }}>Swap 1 and 5</button>
           </div>}
         </fieldset>
-        <p>{authored ? "Tap on 1 as you play, or pause on a beat to set 1 there." :
+        <p>{authored ? "Drag across counts to loop them. Tap on 1 as you play, or pause on a beat to set 1 there." :
           "Tap at least three beats, starting on 1. Counts start at 120 BPM until you set them."}
           {tiktok ? " Loops and jumps are approximate. For slow motion, use a video file." :
             " Loop timing and speeds depend on the YouTube player."}</p>

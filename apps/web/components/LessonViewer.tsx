@@ -22,6 +22,7 @@ import {
   markDone,
   nextLoop,
   sameSpan,
+  loopAt,
   saveDone,
   saveLoopLength,
   spanDone,
@@ -38,6 +39,7 @@ import {
   loadClickVolume, loadMusicVolume, loadSyncOffsetMs, saveClickVolume, saveMusicVolume, saveSyncOffsetMs, type ClickMode,
 } from "../lib/metronome";
 import {
+  countAtTime,
   currentCount,
   eightStartCount,
   timeOfCount,
@@ -482,12 +484,13 @@ function useLesson(
   );
   /** A preset re-cuts the current loop from its first count, or loops that many from here. */
   const setLoopLen = useCallback(
-    (len: number) => {
+    (len: number, start: number) => {
       setLoopLenState(len);
       saveLoopLength(lessonId, len);
-      setLoop(stepLoopBy(loop, hereCount, presetCounts(len, total), 0, total), { play: playingRef.current, via: "preset" });
+      const anchor = Math.round(countAtTime(structure.grid, start));
+      setLoop(loopAt(anchor, len, total), { play: playingRef.current, via: "preset" });
     },
-    [lessonId, loop, hereCount, total, setLoop],
+    [lessonId, total, setLoop, structure.grid],
   );
   const next = passes >= 1 && loop ? nextLoop(loop, loopLength(loop), total) : null;
 
@@ -576,7 +579,7 @@ function useLesson(
     doc, meta, proposal, status, local, replacement: local && !!audioUrl, title, videoUrl, credit, glbUrls, lessonId, endS, aspect, wide,
     error, setError, cast, trackId, canMesh, detections, setPanels, recoverVideo, phone, jump, stepBeat, loopTimes: loopRef.current,
     video, setVideo, timeRef, meshTimeRef, smoothTimeRef, displayTime, playing, setPlaying, play, pause, togglePlay, seek,
-    structure, editStructure, resetCounts, authored, countsFrom, oneUnsure, oneChecked, tapOne, nudgeOne, tryOne, alternates,
+    structure, suggestion: proposal ? opening.structure.grid : null, editStructure, resetCounts, authored, countsFrom, oneUnsure, oneChecked, tapOne, nudgeOne, tryOne, alternates,
     eights, loop, setLoop, loopEight, here, hereCount, stepLoop, loopLen, setLoopLen, next, done, sameSpan,
     speed, speedPick, pickSpeed, cycleSpeed, nudgeSpeed, buildUp, setBuildUp, passes, setHoldSlow,
     clickOn, setClickOn, clickMode, setClickMode, clickVol, setClickVol, musicVol, setMusicVol, syncOffsetMs, setSyncOffset, showAnds, setShowAnds,

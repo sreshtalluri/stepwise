@@ -1,11 +1,12 @@
-# Isolated practice preview
+# Isolated practice trial
 
-The [test site](https://stepwise-studio.sreshta-talluri.workers.dev) uses a
+The [practice trial](https://stepwise-studio.sreshta-talluri.workers.dev) uses a
 separate Worker, Modal staging environment, storage bucket, jobs and quota.
-Keep all trial jobs in Modal staging. The live site and its services stay
-untouched. The built-in sample and on-device practice need no cloud processing.
-Cloud lessons require an invite code. Only upload clips and music you have
-permission to use. Anyone with a lesson link can open it or request removal.
+The [live app](https://stepwise.sreshta-talluri.workers.dev) accepts file
+uploads within service quotas and requires an invite for cloud link imports. All trial cloud processing needs an invite. The
+built-in sample and on-device practice need no cloud processing. Only upload
+clips and music you have permission to use. Anyone with a lesson link can open
+it or request removal.
 
 ## Trial behavior
 
@@ -28,9 +29,16 @@ permission to use. Anyone with a lesson link can open it or request removal.
   device** downloads a 25 MB model and runtime. You can keep practicing while
   it works. Reopening the same video with the same music and offset restores
   the refined timing when browser storage is available. **Counts and timing**
-  lets you swap 1 and 5 or set 1 at the current frame. Use a cloud lesson for
-  dancer selection, motion cues and 3D. The sample also works without an invite.
-- To try a link without an invite, paste a public TikTok or YouTube link and
+  lets you swap 1 and 5 or set 1 at the current frame. After changing the
+  timing, expand **Export this timing correction** to download suggested and
+  corrected numeric timing for local review. The file omits clips and IDs.
+  Use a cloud lesson for dancer selection, motion cues and 3D. The sample also
+  works without an invite.
+- Open **Loop**, choose an eight, tap **1 → next 1** and press **Play loop**.
+  Drag between numbers or move either handle. Playback returns to **From**
+  when it reaches **Until**. **Exact time** lets you set A and B. Dragging
+  across the main count strip includes both touched counts.
+- To try a provider player without an invite, paste a public TikTok or YouTube link and
   choose the platform's player. This connects your browser to the provider.
   Tap play in the video, then tap at least three beats. Pause at a downbeat
   and choose **Set 1 here**. If the next bar feels like the start, choose
@@ -47,7 +55,7 @@ permission to use. Anyone with a lesson link can open it or request removal.
 ## Build and deploy staging
 
 Run these commands from the repository root. They deploy the API only to Modal
-staging and the web app only to its isolated preview Worker. Use existing local
+staging and the web app only to its isolated trial Worker. Use existing local
 secret files with tracing disabled. Do not put secrets in this guide or build
 environment.
 
@@ -71,7 +79,7 @@ active work to finish. Only retire a confirmed old staging container for
 `stepwise-motion` using `modal container stop --graceful` with its ID.
 Verify the new timestamp before inviting testers.
 
-Build the preview app with its public preview flag and URL, then inspect the
+Build the trial app with its public preview flag and URL, then inspect the
 dry run before deploying the isolated Worker.
 
 ```sh

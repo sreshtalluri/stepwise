@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { privacy } from "../../lib/copy";
 import { speedText } from "../../lib/lessonEngine";
-import { clock } from "../../lib/transport";
+import { loopReadout } from "../../lib/beatLoop";
 import type { Lesson } from "../LessonViewer";
 import Mark from "../brand/Mark";
 import { ClickTools, CreditLine } from "./pieces";
@@ -20,7 +20,8 @@ import { Dancers, Stage, ViewTools } from "./Views";
 import { Recovery, useRecovery } from "./Recovery";
 import { StepEditor, Steps } from "./Steps";
 import { Counts, Timeline } from "./Timeline";
-import { bpm, LoopTools, SpeedTools, TimingTools } from "./Timing";
+import { LoopTools } from "./LoopTools";
+import { bpm, SpeedTools, TimingTools } from "./Timing";
 import { readSyncDiagnostics, useSyncReadoutEnabled } from "./SyncReadout";
 
 const sheets = {
@@ -58,7 +59,7 @@ function Dialog({ title, kind, close, children }: {
 function Shortcuts() {
   return <div className="st-fields">
     <p>Tap the video to play or pause. Hold while playing to slow down. Swipe up or down for the next or previous step.</p>
-    <p>Tap a number to jump there, or drag across several counts to repeat them. Drag the handles to change your loop.</p>
+    <p>Tap a number to jump there, or drag across several counts to repeat them. In Loop, drag from one count to another. The last number marks where the loop restarts.</p>
     <dl className="st-shortcuts">
       {[
         ["Play or pause", "Space"], ["Step a beat", "← →"], ["Half a beat", "Shift + ← →"],
@@ -174,7 +175,8 @@ export default function Studio({ l }: { l: Lesson }) {
   const countLabel = l.countsFrom === "none" ? "Set beat" : uncertain ? "Check 1" : bpm(l) + " BPM";
   const active = p.active >= 0;
   const stepLabel = l.loop && !active ? "Custom loop" : "Step " + (p.index+1) + " of " + p.steps.length;
-  const stepDetail = l.loopTimes ? clock(l.loopTimes[0], true)+" – "+clock(l.loopTimes[1], true) : current?.title;
+  const loopInfo = l.loopTimes && loopReadout(l.structure.grid, l.loopTimes, l.endS);
+  const stepDetail = loopInfo?.text ?? current?.title;
   const prev = () => l.stepBeat(-1);
   const next = () => l.stepBeat(1);
   return <main className="ls studio" data-big={big} data-loop={!!l.loop}>
@@ -245,8 +247,8 @@ export default function Studio({ l }: { l: Lesson }) {
             {l.buildUp ? <Trending/> : <Gauge size={19}/>}{speedText(l.speed)}
           </button>
           <div className="st-loop-key" data-on={!!l.loop}>
-            <button className="st-control" aria-label={l.loop ? "Loop a section, pass " + (l.passes+1) : "Loop a section"} title="Loop a section" onClick={() => open("loop")}>
-              <Repeat2 size={19}/><span>{l.loop ? "Pass " + (l.passes+1) : "Loop"}</span>
+            <button className="st-control" aria-label={l.loop ? "Loop a section, pass " + (l.passes+1) : "Loop a section"} title={loopInfo?.text ?? "Loop a section"} onClick={() => open("loop")}>
+              <Repeat2 size={19}/><span>{loopInfo ? <>{loopInfo.from} → {loopInfo.until} · Pass {l.passes+1}</> : "Loop"}</span>
             </button>
             {l.loop && <button aria-label="Clear loop" onClick={() => l.setLoop(null)}><X size={15}/></button>}
           </div>

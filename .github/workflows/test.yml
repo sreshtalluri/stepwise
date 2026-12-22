@@ -107,6 +107,7 @@ jobs:
           if [ "${{ steps.beat-this-ckpt.outputs.cache-hit }}" != "true" ]; then
             .venv/bin/python -c "from beat_this.inference import load_model; load_model('final0'); load_model('small0'); load_model('final2'); load_model('small2')"
           fi
+          .venv/bin/python -m unittest evaluation.test_review_timing
           cd packages/beat-detect/python && ../../../.venv/bin/python -m pytest -q -rs
 
       - name: cv tools

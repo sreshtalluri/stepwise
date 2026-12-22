@@ -1,8 +1,10 @@
-# Studio trial results
+# Practice studio trial evidence
 
-The [practice preview](https://stepwise-studio.sreshta-talluri.workers.dev) is ready for a side-by-side trial against the live site. Start with the [original lesson](https://stepwise-studio.sreshta-talluri.workers.dev/lesson/side-to-side). No test recording is included in this repository or the public example.
+These measurements were taken in the [isolated trial](PREVIEW.md).
+Start with the [original lesson](https://stepwise-studio.sreshta-talluri.workers.dev/lesson/side-to-side).
+No test recording is included in the repository or public example.
 
-Keep the live site in place until people have tried unfamiliar dances on their own phones and speakers. The most useful evidence is how quickly they can find the right person, hear the correct 1, get a difficult step right and return to it later. The four available owner-labelled clips are too few to give a population accuracy estimate.
+The most useful comparison evidence is how quickly learners can find the right person, hear the correct 1, get a difficult step right and return to it later. The four available owner-labelled clips are too few to give a population accuracy estimate.
 
 ## Count 1
 
@@ -22,7 +24,7 @@ The second pass looks for evidence that a bar begins a pair, following the idea 
 
 ### On-device practice
 
-The first estimate is available without a model download. **Refine counts on device** requests about 25 MB of code and weights from the preview site. It runs [Beat This!](https://github.com/CPJKU/beat_this) small0 in a worker. A separate pass compares alternating bars. When evidence is weak, consistent preferences and repeated bright accents can guide the initial choice while **Check 1** stays visible. The learner can swap 1 and 5. Manual edits take priority even if a result arrives during editing.
+The first estimate is available without a model download. **Refine counts on device** requests about 25 MB of code and weights from the trial site. It runs [Beat This!](https://github.com/CPJKU/beat_this) small0 in a worker. A separate pass compares alternating bars. When evidence is weak, consistent preferences and repeated bright accents can guide the initial choice while **Check 1** stays visible. The learner can swap 1 and 5. Manual edits take priority even if a result arrives during editing.
 
 | Local audio | Estimate | Tempo | Bar | Eight |
 |---|---|---:|---:|---:|
@@ -133,13 +135,13 @@ All 11 audio checks passed at `8c95629`. The hosted tests used a generated 100 B
 - The latest run used the duet again on all three profiles. All three preserved the shared routine, 35 moves, 34 pose sketches, half-speed loop, freeze frame, Back, combined step and learned mark after reload. Safari in the simulator showed the actual step list and rendered the back view on step 2. Local checks also covered detaching a playing preview and replacement song, changing an unsupported file, cancellation, retry, timing edits during refinement and recognizing a different soundtrack.
 - A separate Firefox 162 release build passed a paused seek, two half-speed loop wraps, Mirror and Back. Earlier in the trial, Safari in the iOS 26.5 Simulator passed practice checks on iPhone SE, iPhone 17 Pro and iPad mini profiles. These are software checks. They do not establish support for every browser, phone or headset.
 - The trial passed 247 web unit tests, 28 navigation tests, 23 TypeScript contract tests, 28 Python contract tests, 52 beat tests, 80 motion pipeline tests and 383 API tests. The final player build and web typecheck passed. The API run included a local Postgres instance and a real three-minute analysis file. It skipped the three opt-in live network tests, which passed separately.
-- The Worker serves the sample video with byte ranges. A request for bytes 200–349 returned exactly 150 bytes with status 206. A direct cloud request without an invite returned 403. The preview has a separate processing allowance of 12 dispatches per UTC day.
+- The Worker serves the sample video with byte ranges. A request for bytes 200–349 returned exactly 150 bytes with status 206. A direct cloud request without an invite returned 403. The trial has a separate processing allowance of 12 dispatches per UTC day.
 - On December 22 the Modal staging report still showed about $1.76 in usage for December 11 through 21 UTC. It did not yet include the latest duet. The initial trial used nine lesson uploads and one additional dancer request. The December 21 composite accounted for about $0.17 of staging usage including the access checks.
 - All nine initial uploads were removed, including one through the mobile removal dialog. The API returned 410 across 67 lesson and asset endpoints and 40 previously working signed media links returned 404. For the last job, five previously saved links also returned 404. At that point the isolated bucket was empty, no trial media remained in the upload or results volumes, and nine deletion records remained. The subsequent unlisted duet was kept for the owner's phone trial. Remove it after testing using **Lesson options → Report or remove video**.
 
 ### Repeat the browser checks
 
-Run from `apps/web` after installing the web dependencies and generating the sample assets. These tests use the public sample, generated audio and simulated job responses. They do not create paid jobs. Change `STUDIO_URL` to test another preview.
+Run from `apps/web` after installing the web dependencies and generating the sample assets. These tests use the public sample, generated audio and simulated job responses. They do not create paid jobs. Change `STUDIO_URL` to test another trial site.
 
 ```sh
 npx playwright install chromium webkit
@@ -154,4 +156,4 @@ STUDIO_AUDIO_LAPS=10 npm run test:audio
 2. On a phone and a laptop, learn a short step, repeat it at two speeds, change to the back view, join the previous step, pause and reopen. Check whether the feet, click and count line up on the first and last passes. Repeat on the phone speaker and with the headphones people use.
 3. Try an unfamiliar group with real entrances, occlusion and a moving camera. Check for missing dancers, repeated choices for one routine and any incorrectly combined parts. Record the number of corrections before practice can start.
 4. Check a link from each intended source with permission to import it. Record a successful import and a successful file fallback separately. Remove the trial lessons when finished.
-5. Decide whether the experience improves for a learner. Production deployment and any backfill remain separate decisions. The [preview guide](PREVIEW.md) describes how to keep the environments isolated.
+5. Review the measured results and limits before each release. The [trial guide](PREVIEW.md) describes how to keep the environments isolated.

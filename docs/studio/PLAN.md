@@ -1,12 +1,11 @@
 # Stepwise practice studio
 
-This branch starts at `20a7df8`. Main stays live for comparison. A replacement decision comes after testing the preview.
+Work began at `20a7df8` and incorporated main through `2fa0f1b`, including
+recovery for missed dancers. The [trial guide](PREVIEW.md) covers the separate
+testing environment. See the [measurements and known limits](VALIDATION.md)
+for the evidence behind the release.
 
-The six implementation stages below are available in the [isolated preview](PREVIEW.md).
-The branch also incorporates main through `2fa0f1b`, including recovery for missed dancers.
-Review the [measurements, known limits and comparison checklist](VALIDATION.md) before deciding on a release.
-
-## What works already
+## Starting point
 
 The deployed architecture separates an OpenNext Worker from an origin-keyed FastAPI job service, RTMO and ByteTrack, SAM 3D Body, CPU beat inference and GLB export. The viewer uses one Web Audio clock, a muted video follower, synchronized camera views, crops and a count grid with local edits. Preserve those strengths, the ability to practise without an account, source credits, takedown checks, and older lessons.
 
@@ -20,7 +19,7 @@ I checked the current code, earlier learner feedback, the local worklog, the gui
 - [SyncUp](https://arxiv.org/abs/2107.13847) separates pose similarity and timing. Compare joint trajectories relative to the body, allow small timing differences, and require support across the clip before collapsing two routines. A similar tempo alone is weak evidence. A learner should be able to inspect individual dancers.
 - [Beat This!](https://github.com/CPJKU/beat_this) supplies beat and downbeat evidence. The project's earlier 11-clip comparison got 10 bar starts right and only 5 exact eights. Isolate model inference, bar scoring and phrase selection so a future model can replace just one. Compare against the recorded baseline. Keep human edits authoritative.
 - [Video frame callbacks](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback) and [audio output timestamps](https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/getOutputTimestamp) refer to different presentation clocks. Keep the existing audio transport in charge of loops and the metronome. Measure repeated seeks and speed changes in multiple engines.
-- The [YouTube player API](https://developers.google.com/youtube/iframe_api_reference) exposes seeking and video-specific rates. [TikTok's player](https://developers.tiktok.com/doc/embed-player) reports time and accepts play, pause and seek messages. Its documented controls omit speed. For short links, ask [TikTok oEmbed](https://developers.tiktok.com/doc/embed-videos/) for the post ID only after the learner chooses the player. Never insert returned HTML. Neither player supplies pose frames. Offer a file path and keep cloud link imports invite-only during testing.
+- The [YouTube player API](https://developers.google.com/youtube/iframe_api_reference) exposes seeking and video-specific rates. [TikTok's player](https://developers.tiktok.com/doc/embed-player) reports time and accepts play, pause and seek messages. Its documented controls omit speed. For short links, ask [TikTok oEmbed](https://developers.tiktok.com/doc/embed-videos/) for the post ID only after the learner chooses the player. Never insert returned HTML. Neither player supplies pose frames. Live cloud imports from links need an invite. All trial cloud processing needs an invite.
 
 ## Build order and acceptance checks
 
@@ -29,8 +28,8 @@ I checked the current code, earlier learner feedback, the local worklog, the gui
 3. **Input and wait time.** Check duration server-side on every path, handle three-minute videos, Reels, Shorts, TikTok, local files and music. Let people work before 3D finishes and recover from a failed import. Keep storage limits visible and distinguish between starting, waiting, complete and removed.
 4. **The lesson.** Implement guided movement-sized steps, adjustable detail, replay, combining steps, a speed ramp, saving and resuming, beat stepping and arbitrary loops. Offer a legible dancer choice, stable video and a visible 3D back view. Test touch, keyboard, rotation, small heights, reduced motion, missing audio and missing WebGL.
 5. **First use.** Make the free entry path obvious. Provide an original, interactive sample with music that exercises the same player as an upload. Never publish evaluation footage.
-6. **Release rehearsal.** Run all repository suites, typecheck, Worker build, browser journeys, accessibility and layout checks, and isolated production-shaped jobs. Use a separate Cloudflare Worker and Modal staging. Keep test spend below $10. Verify removal, invalid inputs, job progress, repeat opens and rollback boundaries. Record results and limits in this directory.
+6. **Release review.** Review the recorded evidence and its limits, then confirm the deployment plan. Keep trial jobs on the separate Cloudflare Worker and Modal staging. Verify removal, invalid inputs, job progress, repeat opens and rollback boundaries before replacing the live app.
 
 ## Comparison protocol
 
-Use the same rights-cleared file on both sites, the same headphones or speakers, the same orientation and a fresh browser profile for first-open tests. Measure time to first usable controls separately from time to final 3D. Check the first and last count of three sections, then ten passes of a custom loop at two speeds. Compare the dancer choices and back-view alignment at the same paused frames. Score beat timing, bar phase, dancer's count 1 and human effort to correct independently. A simulation cannot establish physical speaker latency. Keep the current app until device checks and user comparison support a switch.
+Use the same rights-cleared file on the live app and trial, with the same headphones or speakers, orientation and a fresh browser profile for first-open checks. Measure time to first usable controls separately from time to final 3D. Check the first and last count of three sections, then ten passes of a custom loop at two speeds. Compare dancer choices and back-view alignment at the same paused frames. Score beat timing, bar phase, dancer's count 1 and human effort to correct independently. A simulation cannot establish physical speaker latency. Deployment follows review and confirmation.

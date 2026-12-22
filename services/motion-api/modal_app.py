@@ -425,7 +425,9 @@ SAM3D_MHR = f"{WEIGHTS_DIR}/facebook__sam-3d-body-dinov3/assets/mhr_model.pt"
     image=cv_image,
     gpu=GPU_TIER,
     volumes={WEIGHTS_DIR: weights, CLIPS_DIR: eval_clips, UPLOADS_DIR: uploads, RESULTS_DIR: results},
-    secrets=OBS_SECRETS + [modal.Secret.from_dict({"RECON_BATCH": "8" if PREVIEW else "1"})],
+    # Match the trial for solo frames. recon_groups still sends each
+    # frame with multiple people through a separate pass.
+    secrets=OBS_SECRETS + [modal.Secret.from_dict({"RECON_BATCH": "8"})],
     timeout=3600,
     # Without a reservation the container got Modal's small default share, and
     # the per-frame loop (JPEG decode, numpy, launching CUDA kernels one frame
@@ -438,8 +440,6 @@ SAM3D_MHR = f"{WEIGHTS_DIR}/facebook__sam-3d-body-dinov3/assets/mhr_model.pt"
     # arrays come to ~10 KB a person-frame (estimated): ~0.2 GB at 6 dancers
     # x 180 s. 16 GiB holds that with headroom (docs/research/long-clips.md).
     memory=16384,
-    # The isolated preview exercises single-person batches of eight. The
-    # production default stays at one until a side-by-side comparison.
     min_containers=0,
     # The spend ceiling in GPUs: at most 10 L40S at once (~$20/hour), the
     # Modal Starter plan's GPU concurrency today. Explicit so a plan upgrade

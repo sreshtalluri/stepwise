@@ -140,6 +140,27 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
     const press = (name) => button(page, name)[mobile ? "tap" : "click"]();
     const visit = (path) => page.goto(path, { waitUntil: "load" });
     const dialog = () => page.locator("dialog[open]");
+    // Chromium's mobile profile exercises native touch capture. WebKit and
+    // desktop exercise the same controls with a moving mouse.
+    async function drag(from, to) {
+      if (mobile && engine === chromium) {
+        const session = await context.newCDPSession(page);
+        try {
+          await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+          await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [to] });
+          await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        } finally { await session.detach(); }
+      } else {
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        await page.mouse.move(to.x, to.y, { steps: 6 });
+        await page.mouse.up();
+      }
+    }
+    const center = async locator => {
+      const { x, y, width, height } = await locator.boundingBox();
+      return { x: x + width / 2, y: y + height / 2 };
+    };
     before(async () => {
       browser = await engine.launch(engine === chromium ? { args: ["--enable-unsafe-swiftshader", "--mute-audio"] } : {});
     });
@@ -199,6 +220,104 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await press("Done");
     });
 
+    test("choose an eight, draw a loop and adjust either beat without losing a paused frame", async () => {
+      await visit(sample);
+      await ready(page);
+      const slider = (name) => page.getByRole("slider", { name, exact: true });
+      const check = async (scope, a, b) => {
+        for (const [name, t] of [["Loop start",a],["Loop end",b]]) {
+          const edge = scope.getByRole("slider", { name, exact: true });
+          const at = Number(await edge.getAttribute("aria-valuenow"));
+          assert.ok(Math.abs(at - t) < .001, name + " at " + at + ", expected " + t);
+        }
+      };
+      await slider("Video position").fill("6.45");
+      await ready(page, 6.45);
+      await press(/^Loop a section/);
+      await check(dialog(), 4.8,9.6);
+      await press("Close");
+      assert.equal(await page.locator("main").getAttribute("data-loop"), "false");
+      await ready(page, 6.45);
+      await press(/^Loop a section/);
+      await press("End one beat earlier");
+      await check(dialog(), 4.8,9);
+      await ready(page, 6.45);
+      await press("1 → next 1");
+      await check(dialog(), 4.8,9.6);
+      const ruler = dialog().locator(".st-ruler");
+      const mark = n => center(ruler.locator(".st-ruler-tick").nth(n - 1));
+      await drag(await mark(7), await mark(3));
+      await check(dialog(), 6,8.4);
+      assert.equal(await dialog().getByRole("status").textContent(), "4 beats");
+      await drag(await center(ruler.locator(".st-edge i").first()), await mark(1));
+      await drag(await center(ruler.locator(".st-edge i").last()), await mark(9));
+      await check(dialog(), 4.8,9.6);
+      await press("Next eight");
+      await check(dialog(), 9.6,14.4);
+      assert.equal(await button(dialog(), "Next eight").isDisabled(), true);
+      await dialog().getByLabel("Choose an eight").selectOption("0");
+      await press("16");
+      await check(dialog(), 0,9.6);
+      await dialog().getByRole("slider", { name: "Loop end" }).press("ArrowLeft");
+      await check(dialog(), 0,9);
+      await press("1 → next 1");
+      await press("Close");
+      await check(page, 0,4.8);
+      assert.match(await slider("Loop end").getAttribute("aria-valuetext"), /Count 1, 0:04.80/);
+      const strip = page.locator(".st-count-row .st-counts button");
+      await drag(await center(strip.nth(1)), await center(strip.nth(3)));
+      await check(page, .6,2.4);
+      assert.equal(await page.locator('.st-count-row [data-loop="true"]').count(), 3);
+      const handle = await center(page.locator(".st-track .st-edge i").last());
+      const width = (await page.locator(".st-track").boundingBox()).width;
+      await drag(handle, { x: handle.x + width * 1.31 / 14.4, y: handle.y });
+      await check(page, .6,3.6);
+      await press(/^Loop a section/);
+      await press("Exact time");
+      await press("End 50ms later");
+      await press("Beats");
+      await check(dialog(), .6,3.65);
+      await press("Start one beat earlier");
+      await check(dialog(), 0,3.65);
+      await page.setViewportSize({ width: 568, height: 320 });
+      await layout(page);
+      const fits = await dialog().evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1);
+      assert.ok(fits, "the beat editor and actions should fit on a short landscape phone");
+    });
+
+    test("one to the next one follows an edited downbeat and skips the leading pickup", async () => {
+      await visit(sample);
+      await ready(page);
+      await press(/^Counts and timing/);
+      await press("1 and 5");
+      await press("Done");
+      await press(/^Loop a section/);
+      await dialog().getByText("From 1").waitFor();
+      await dialog().getByText("Until 1").waitFor();
+      await dialog().getByText("8 beats").waitFor();
+      const eight = dialog().getByLabel("Choose an eight");
+      assert.equal(await eight.inputValue(), "1");
+      const firstOne = await dialog().getByRole("slider", { name: "Loop start" }).getAttribute("aria-valuenow");
+      assert.ok(Math.abs(Number(firstOne) - 2.4) < .0001);
+      await press("Play loop");
+      await page.waitForFunction(() => {
+        const v = document.querySelector(".ls-video");
+        return !v.paused && v.currentTime >= 2.39 && v.currentTime < 7.2;
+      });
+      await press("Pause");
+      const nextOne = await page.getByRole("slider", { name: "Loop end" }).getAttribute("aria-valuenow");
+      assert.ok(Math.abs(Number(nextOne) - 7.2) < .0001);
+      await press(/^Loop a section/);
+      await press("Previous eight");
+      assert.equal(await eight.inputValue(), "0");
+      await press("Next eight");
+      await press("Next eight");
+      await press("Next eight");
+      assert.equal(await eight.inputValue(), "3");
+      await dialog().getByText("4 beats").waitFor();
+      await dialog().getByText("Until 5").waitFor();
+    });
+
     test("first scrub, keyboard, A/B markers and moving a cut while paused", async () => {
       await visit(sample);
       await ready(page);
@@ -208,6 +327,7 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await page.getByRole("slider", { name: "Video position" }).press("ArrowLeft");
       await ready(page, 11.36);
       await press(/^Loop a section/);
+      await press("Exact time");
       await scrub("Loop marker position", 2.09);
       await ready(page, 2.09);
       await press("Set A");
@@ -576,6 +696,29 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.deepEqual(await edges(), original);
     });
 
+    test("timing correction download contains only timing and disappears after reset", async () => {
+      await visit(sample);
+      await ready(page);
+      await press(/^Counts and timing/);
+      const timing = dialog();
+      await press("1 and 5");
+      await timing.getByText("Export this timing correction", { exact: true }).click();
+      const downloadPromise = page.waitForEvent("download");
+      await press("Download timing example");
+      const download = await downloadPromise;
+      assert.equal(download.suggestedFilename(), "stepwise-timing.json");
+      const data = JSON.parse(readFileSync(await download.path(), "utf8"));
+      assert.deepEqual(Object.keys(data).sort(), ["corrected", "duration_s", "format", "suggested"]);
+      assert.equal(data.format, "stepwise.timing.v1");
+      assert.equal(data.suggested.count_one_s, 0);
+      assert.ok(Math.abs(data.corrected.count_one_s - 2.4) < .00001);
+      assert.equal(JSON.stringify(data).includes("side-to-side"), false);
+      assert.equal(JSON.stringify(data).includes("lesson"), false);
+
+      await press("Reset counts");
+      assert.equal(await timing.getByText("Export this timing correction", { exact: true }).count(), 0);
+    });
+
     test("a blocked notebook warns on pause and keeps edits in this visit", async () => {
       await page.addInitScript(() => {
         const write = Storage.prototype.setItem;
@@ -793,6 +936,66 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.deepEqual(await rings(), [false, false, true], "only the submit button should be outlined");
     });
 
+    test("TikTok setup sheet meets the mobile bottom edge without overflow", async () => {
+      let externalRequests = 0;
+      await page.route("https://www.tiktok.com/**", async route => {
+        externalRequests++;
+        await route.abort();
+      });
+      await visit("/");
+      await page.getByPlaceholder("Paste a video link").first().fill("https://www.tiktok.com/@dance/video/7012345678901234567");
+      await press("Use video link");
+
+      const setup = page.locator(".im-setup").filter({ has: page.getByRole("link", { name: "Practice with TikTok" }) });
+      await setup.waitFor();
+      const lastAction = setup.getByRole("button", { name: "Choose a video file instead" });
+      await lastAction.scrollIntoViewIfNeeded();
+      assert.ok(await lastAction.isVisible(), "the final setup action should be reachable");
+
+      const metrics = await page.evaluate(() => {
+        const modal = document.querySelector(".im-modal");
+        const setup = document.querySelector(".im-setup");
+        const action = setup?.querySelector("button.im-file-instead");
+        const style = (element) => {
+          const css = getComputedStyle(element);
+          return [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius];
+        };
+        const rect = element => {
+          const r = element.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
+        };
+        return {
+          viewport: { width: innerWidth, height: innerHeight },
+          overflow: document.documentElement.scrollWidth > innerWidth + 1,
+          modal: modal ? { ...rect(modal), radii: style(modal) } : null,
+          setup: { ...rect(setup), radii: style(setup) },
+          action: rect(action),
+        };
+      });
+      assert.equal(metrics.overflow, false, JSON.stringify(metrics));
+      assert.ok(metrics.action.left >= -1 && metrics.action.right <= metrics.viewport.width + 1,
+        "the final action should fit horizontally: " + JSON.stringify(metrics));
+      assert.ok(metrics.action.top >= -1 && metrics.action.bottom <= metrics.viewport.height + 1,
+        "the final action should fit vertically: " + JSON.stringify(metrics));
+      if (mobile) {
+        assert.ok(metrics.modal, "mobile setup should use the bottom sheet dialog");
+        assert.ok(Math.abs(metrics.modal.left) <= 1 && Math.abs(metrics.modal.right - metrics.viewport.width) <= 1,
+          "mobile sheet should span the viewport: " + JSON.stringify(metrics.modal));
+        assert.ok(Math.abs(metrics.modal.bottom - metrics.viewport.height) <= 1,
+          "mobile sheet should sit flush at the bottom: " + JSON.stringify(metrics.modal));
+        assert.deepEqual(metrics.modal.radii, ["20px", "20px", "0px", "0px"]);
+        assert.deepEqual(metrics.setup.radii, ["20px", "20px", "0px", "0px"]);
+      } else {
+        assert.deepEqual(metrics.setup.radii, ["20px", "20px", "20px", "20px"]);
+        if (metrics.modal) {
+          assert.deepEqual(metrics.modal.radii, ["20px", "20px", "20px", "20px"]);
+          assert.ok(metrics.modal.left > 0 && metrics.modal.right < metrics.viewport.width,
+            "desktop dialog should remain floating: " + JSON.stringify(metrics.modal));
+        }
+      }
+      assert.equal(externalRequests, 0, "the confirmation state should not request TikTok");
+    });
+
     test("a link pasted while the app scripts load is ready to submit", async () => {
       let resume;
       const scripts = new Promise(resolve => { resume = resolve; });
@@ -842,11 +1045,17 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.ok(Math.abs(await page.evaluate(() => window.player.time) - 5.8) < .001);
       await page.locator('.watch-count button:first-child[aria-current="true"]').waitFor();
       await press("Loop this 8");
+      await page.getByText("1 → 1 · 8 beats", { exact: false }).waitFor();
       await page.evaluate(() => { window.player.time = 10.61; });
       await page.waitForFunction(() => Math.abs(window.player.time - 5.8) < .001 && window.player.state === 1);
       await press("Previous eight");
       assert.ok(Math.abs(await page.evaluate(() => window.player.time) - 1) < .001);
       await button(page, "Set A").waitFor();
+      const counts = page.locator(".watch-count button");
+      await drag(await center(counts.nth(2)), await center(counts.nth(5)));
+      await page.getByText("3 → 7 · 4 beats", { exact: false }).waitFor();
+      assert.equal(await page.locator('.watch-count button[data-loop="true"]').count(), 4);
+      await press("Clear loop");
       await page.setViewportSize({ width: 320, height: 568 });
       await layout(page);
       await page.setViewportSize({ width: 568, height: 320 });

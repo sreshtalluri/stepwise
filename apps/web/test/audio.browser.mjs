@@ -115,8 +115,8 @@ function attack(blocks, when, rate, source) {
   return { half: thresholdMs(.5), faint: thresholdMs(.1), peak };
 }
 
-async function measure(browser, rate, touch, race = false) {
-  const attacks = race ? 3 : 2 * laps + 1;
+async function measure(browser, rate, touch, race = false, length = 2) {
+  const attacks = race ? 3 : length * (length === 8 ? 2 : laps) + 1;
   const context = await browser.newContext({
     baseURL: origin,
     ...(touch ? { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true } : {}),
@@ -146,7 +146,8 @@ async function measure(browser, rate, touch, race = false) {
     await page.waitForFunction(() => window.music && window.gains.length >= 2);
     await page.evaluate(observe);
     await press(/^Loop a section/);
-    await press("2");
+    // The full eight deliberately begins away from time zero.
+    await press(length === 8 ? "Next eight" : "2");
     if (race) {
       await press("Close");
       await page.waitForFunction(() => !document.querySelector(".ls-video").seeking);
@@ -156,7 +157,7 @@ async function measure(browser, rate, touch, race = false) {
     await page.waitForFunction((n) => {
       const log = window.__metronomeLog;
       return log.length >= n && window.music.context.currentTime > log[n-1].when + .25;
-    }, attacks, { timeout: 15000 + 1000 * laps * 2 * interval / rate });
+    }, attacks, { timeout: 15000 + 1000 * attacks * interval / rate });
     await press("Pause");
     const { clicks, levels } = await page.evaluate((n) => ({
       clicks: window.__metronomeLog.slice(0, n), levels: window.levels,
@@ -164,7 +165,7 @@ async function measure(browser, rate, touch, race = false) {
     const offsets = [];
     const errors = [];
     for (const [i, click] of clicks.entries()) {
-      assert.equal(click.label, 1 + i % 2, "Expected the first click and both loop edges");
+      assert.equal(click.label, 1 + i % length, "Expected one click per count, including across the loop boundary");
       if (i) assert.ok(Math.abs(click.when - clicks[i-1].when - interval / rate) < .008, "Uneven clicks");
       const song = attack(levels.song, click.when, rate, "song");
       const tick = attack(levels.click, click.when, rate, "metronome");
@@ -193,6 +194,8 @@ for (const engine of [chromium, webkit]) {
             + " ms, median faint onset " + median.toFixed(1) + " ms");
         });
       }
+      await t.test("1 to the next 1, two full eights without a duplicate click", () =>
+        measure(browser, 1, engine === webkit, false, 8));
       if (engine === chromium) {
         await t.test("timer during play startup", () => measure(browser, 1, false, true));
       }

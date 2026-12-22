@@ -65,6 +65,11 @@ function silenceBrowserAudio() {
 }
 
 export async function installSilentAudio(context, instrument) {
+  // A deployment smoke test should not count as a learner session.
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, "doNotTrack", { configurable: true, value: "1" });
+  });
+  await context.route(/^https:\/\/[^/]*\.sentry\.io\//, route => route.fulfill({ status: 200, body: "{}" }));
   // Install probes outside the output wrapper so they can identify the original
   // connections to the destination and measure the signals before the zero gain.
   const probeScript = instrument ? `(${instrument})();` : "";

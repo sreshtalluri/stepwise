@@ -54,9 +54,9 @@ RECON_BATCH = int(os.environ.get("RECON_BATCH", "1"))
 default) is one frame per pass, as it always was; RECON_BATCH=8 in the
 container's environment turns batching on.
 
-OFF until the owner has looked at a lesson made both ways, because it is faster
-but not the same answer (docs/research/pipeline-latency.md section 8, L40S,
-solo-01, 296 frames, same container):
+The deployed Studio pipeline batches eight solo frames. For a comparison
+with the original one-at-a-time path, see docs/research/pipeline-latency.md
+section 8 (L40S, solo-01, 296 frames, same container).
 
 - Speed: the reconstruction pass 76.5 s -> 32.5 s, the whole GPU stage 86.8 s
   -> 41.6 s. Per frame ~200-245 ms alone, ~100 ms eight at a time; past eight

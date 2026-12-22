@@ -258,6 +258,11 @@
 }
 .st-edge[data-end="1"] { transform: translateX(-10%); justify-content: flex-start; }
 .st-edge i { width: 10px; height: 25px; border-radius: 4px; background: var(--burnt); border: 1px solid var(--surface); }
+.st-drag-preview {
+  position: absolute; z-index: 4; bottom: 100%; transform: translateX(-50%); pointer-events: none;
+  padding: 6px 11px; border-radius: 9px; background: var(--ink); color: var(--surface);
+  white-space: nowrap; font-size: 13px; font-weight: 660;
+}
 .st-transport { min-height: 54px; }
 .st-bank, .st-center, .st-loop-key { display: flex; align-items: center; }
 .st-bank { gap: 6px; }
@@ -316,6 +321,60 @@
 .st-fields > div > h3 + p { margin-top: 5px; }
 .st-fields > .st-action { min-height: 46px; }
 .st-fields p[role="alert"] { color: #9c341e; }
+
+/* A close view of the loop. Count marks stay above the draggable area
+   so that the numbers remain visible under a finger. */
+.st-eights { display: grid; grid-template-columns: 42px minmax(0,1fr) 42px; align-items: center; gap: 6px; }
+.st-eights button { padding: 0; }
+.st-eights label { position: relative; min-width: 0; max-width: 100%; justify-self: center; }
+.st-eights select {
+  display: block; appearance: none; max-width: 100%; padding: 9px 22px 9px 4px;
+  background: transparent; border: 0; color: var(--ink); text-align: center; cursor: pointer;
+}
+.st-eights select:focus-visible { outline: 2px solid var(--ring); }
+.st-eights label svg { position: absolute; right: 1px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.st-ruler {
+  position: relative; margin: 0 25px; height: 74px; user-select: none;
+  touch-action: none; -webkit-touch-callout: none;
+}
+.st-ruler :is(.st-line, .st-selection) { top: 68%; height: 17px; border: none; border-radius: 5px; }
+.st-ruler .st-line { background: var(--wash); }
+.st-ruler .st-selection { background: #ffbe73; }
+.st-ruler-tick {
+  position: absolute; top: 1px; transform: translateX(-50%); color: var(--quiet);
+  z-index: 1; font: 560 19px/1.2 var(--font-display); pointer-events: none;
+}
+.st-ruler-tick[data-in="true"] { color: var(--ink); font-weight: 680; }
+.st-ruler-tick[data-one="true"] { color: var(--burnt); font-weight: 780; }
+.st-ruler-tick::after {
+  content: ""; position: absolute; left: 50%; top: 44px;
+  width: 1px; height: 10px; background: #8c7359; border-radius: 2px;
+}
+.st-ruler-tick[data-one="true"]::after { top: 37px; height: 24px; width: 2px; background: var(--burnt); }
+.st-draw { position: absolute; inset: 0; cursor: crosshair; z-index: 2; touch-action: none; }
+.st-ruler .st-edge { top: 68%; margin-top: -22px; width: 38px; height: 44px; transform: translateX(-68%); }
+.st-ruler .st-edge[data-end="1"] { transform: translateX(-32%); }
+.st-ruler .st-edge i {
+  width: 22px; height: 34px; margin-inline: 1px; border-radius: 7px; box-shadow: 0 1px 4px #58250024;
+  display: grid; place-items: center;
+}
+.st-ruler .st-edge i:after { content: ""; width: 5px; height: 14px; border-inline: 1.5px solid white; }
+.st-ruler-head { pointer-events: none; z-index: 2; position: absolute; top: 33px; height: 34px; width: 3px; background: var(--ink); border-radius: 3px; }
+.st-beat-selection p { text-align: center; font-size: 13px; margin-top: 3px; }
+.st-boundaries { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.st-boundaries > div {
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; border: var(--edge); border-radius: 13px;
+}
+.st-boundaries button { display: grid; place-content: center; min-width: 32px; height: 58px; border-radius: 10px; }
+.st-boundaries span { display: grid; text-align: center; gap: 3px; }
+.st-boundaries small { font-size: 12px; color: var(--quiet); }
+.st-boundaries b { font-weight: 660; }
+.st-length .st-split { min-height: 36px; margin-bottom: 5px; }
+.st-length .st-link { min-height: 36px; display: flex; gap: 5px; align-items: center; }
+.st-loop-tools .st-tabs button { font-size: 14px; min-height: 36px; }
+.studio .st-loop-tools .st-row button { min-height: 45px; font-size: 14px; }
+.studio .st-loop-tools .st-marker { flex-wrap: nowrap; }
+.studio .st-loop-tools .st-marker button { min-width: 44px; }
 .st-time { flex-wrap: wrap; }
 .st-speed strong { font: 680 40px/1 var(--font-display); letter-spacing: -.04em; }
 .st-view-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
@@ -435,7 +494,12 @@
   .st-dialog header { padding: 12px 0; }
 }
 @media (max-width: 540px) {
-  .st-dialog { margin: auto 0 0; max-width: none; border-radius: 20px 20px 0 0; }
+  .st-dialog {
+    margin: auto 0 0; max-width: none; border-radius: 20px 20px 0 0;
+    max-height: min(91dvh, 800px, calc(100dvh - env(safe-area-inset-top, 0px) - 12px));
+  }
+  .st-dialog-body { padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px)); }
+  .st-job-dialog { --surface: #fffdf9; }
   .st-desk { display: none; }
   .st-top:has(.st-tools .st-control) .st-enlarge { display: none; }
   .st-dialog .st-tabs button { padding-inline: 2px; }
@@ -531,4 +595,27 @@
   .st-dialog[data-dialog="edit"] .st-fields { display: grid; grid-template-columns: 34% minmax(0,1fr); gap: 9px 18px; }
   .st-dialog[data-dialog="edit"] .st-fields > :not(.st-cut-preview) { grid-column: 2; }
   .st-dialog[data-dialog="edit"] .st-cut-preview { grid-row: 1 / span 6; grid-column: 1; position: sticky; top: 72px; height: calc(100dvh - 110px); }
+}
+@media (orientation: landscape) and (min-width: 560px) and (max-height: 610px) {
+  .st-dialog[data-dialog="loop"]:has(.st-ruler) {
+    max-width: min(760px, calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height: calc(100dvh - 12px);
+  }
+  .st-dialog[data-dialog="loop"]:has(.st-ruler) .st-dialog-body { padding: 0 14px 14px; }
+  .st-dialog[data-dialog="loop"]:has(.st-ruler) header { padding: 8px 0; }
+  .st-dialog .st-loop-tools:has(.st-ruler) {
+    display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); align-items: center;
+    grid-template-areas: "mode bounds" "section length" "rail length" "rail actions"; gap: 8px 16px;
+  }
+  .st-loop-tools > .st-tabs { grid-area: mode; }
+  .st-eights { grid-area: section; grid-template-columns: 36px minmax(0,1fr) 36px; gap: 2px; }
+  .st-eights select { font-size: 13px; }
+  .st-beat-selection { grid-area: rail; }
+  .st-beat-selection p { font-size: 12px; }
+  .st-ruler-tick { font-size: 17px; }
+  .st-boundaries { grid-area: bounds; gap: 6px; font-size: 13px; }
+  .st-boundaries button { min-width: 27px; height: 48px; }
+  .st-length { grid-area: length; }
+  .st-loop-tools > .st-row:last-child { grid-area: actions; }
+  .st-dialog .st-loop-tools .st-row button { padding-inline: 6px; }
 }

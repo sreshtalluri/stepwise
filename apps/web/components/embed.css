@@ -10,7 +10,8 @@
 .watch-row button, .watch-row select { padding: 0 12px; flex: 1 1 auto; }
 .watch-row span { font-size: 14px; color: var(--ink-muted); min-width: 78px; }
 .watch-practice button:disabled { opacity: .52; }
-.watch-count button { font: 640 24px var(--font-display); }
+.watch-count button { font: 640 24px var(--font-display); touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.watch-count button[data-loop="true"] { background: #ffdfb7; }
 .watch-practice button[aria-current], .watch-practice button[aria-pressed="true"] { background: var(--accent); }
 .watch-practice .watch-play { background: var(--ink); color: var(--paper); }
 .watch-practice section p { margin-top: 12px; color: var(--ink-muted); font-size: 14px; }
