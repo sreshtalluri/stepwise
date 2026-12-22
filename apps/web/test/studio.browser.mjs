@@ -648,6 +648,28 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("practice.wav")), false);
     });
 
+    test("one focus ring when entering a video link or tabbing to submit", async () => {
+      await visit("/");
+      const form = page.locator("form.im-link").first();
+      const input = form.getByPlaceholder("Paste a video link");
+      const rings = () => form.evaluate(el =>
+        [el, el.querySelector("input"), el.querySelector("button")].map(node => {
+          const style = getComputedStyle(node);
+          return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0;
+        })
+      );
+
+      await input[mobile ? "tap" : "click"]();
+      assert.ok(await input.evaluate(el => el === document.activeElement));
+      assert.deepEqual(await rings(), [true, false, false], "only the field should be outlined");
+
+      await input.fill("https://youtu.be/M7lc1UVf-VE");
+      // Option-Tab includes buttons in Safari's keyboard navigation.
+      await page.keyboard.press(engine === webkit ? "Alt+Tab" : "Tab");
+      assert.ok(await button(form, "Use video link").evaluate(el => el.matches(":focus-visible")));
+      assert.deepEqual(await rings(), [false, false, true], "only the submit button should be outlined");
+    });
+
     test("a link pasted while the app scripts load is ready to submit", async () => {
       let resume;
       const scripts = new Promise(resolve => { resume = resolve; });

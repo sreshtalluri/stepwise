@@ -24,9 +24,13 @@
 .im-or { display: flex; align-items: center; color: var(--quiet); gap: 14px; padding: 11px 5px; font-size: 13px; font-weight: 480; }
 .im-or span { flex: 1; height: 1px; background: var(--line); }
 .import-desk .im-link { background: var(--white); border: 1px solid var(--stroke); padding: 6px 7px 6px 17px; color: var(--quiet); }
-.im-link:focus-within { border-color: var(--ink); outline: 1px solid var(--ink); }
+/* The field owns the input ring. The submit button keeps its own keyboard focus. */
+@supports selector(:has(*)) {
+  .im-link:has(> input:focus) { border-color: var(--ink); outline: 1px solid var(--ink); }
+  .im-link > input:focus { outline: none; }
+}
 .im-link input {
-  flex: 1; min-width: 0; color: var(--ink); font-weight: 450; font-size: 16px; outline: none; border: none;
+  flex: 1; min-width: 0; color: var(--ink); font-weight: 450; font-size: 16px; border: none;
   margin: 0; height: 39px; background: transparent; text-overflow: ellipsis;
 }
 .im-link input::placeholder { color: var(--quiet); opacity: .86; }
