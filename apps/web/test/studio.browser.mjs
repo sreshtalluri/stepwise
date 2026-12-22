@@ -602,6 +602,14 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await ready(page);
       await press("Mirror");
       assert.equal(await button(page, "Mirror").getAttribute("aria-pressed"), "true");
+      if (mobile) await press(/^Step by step/);
+      const poses = page.locator(".st-step-play .st-pose");
+      await poses.first().waitFor();
+      assert.equal(await poses.count(), 12);
+      const paths = await poses.locator("path").evaluateAll(nodes => nodes.map(n => n.getAttribute("d")));
+      assert.ok(new Set(paths).size > 1, "step figures should show different poses");
+      assert.ok(await poses.first().evaluate(el => new DOMMatrix(getComputedStyle(el).transform).a === -1));
+      if (mobile) await press("Close");
       await press("Back");
       await checkMesh(page);
       await press("Next beat");

@@ -170,8 +170,12 @@ function describe(frames: MotionFrame[]): Pick<PracticeStep, "title" | "focus" |
   const accent = reliable.reduce((x,y) => y.reversal * energy(y) > x.reversal * energy(x) ? y : x);
   const cue = (title: string, focus: Focus, at = accent) => ({ title, focus, moment: at.t });
   const high = reliable.filter((f) => f.highHands);
-  if (high.length >= Math.max(2, 0.28 * reliable.length))
-    return cue("Hands up high", "hands", high[Math.floor(high.length/2)]);
+  if (high.length >= Math.max(2, 0.28 * reliable.length)) {
+    // Two separate lifts can put the middle sample on the way back down.
+    const peak = high.reduce((best, f) =>
+      (f.handHeight ?? -Infinity) > (best.handHeight ?? -Infinity) ? f : best, high[Math.floor(high.length/2)]);
+    return cue("Hands up high", "hands", peak);
+  }
   const cross = reliable.filter((f) => f.crossing);
   if (cross.length >= Math.max(2, .23 * reliable.length)) return cue("Arms cross", "hands", cross[Math.floor(cross.length/2)]);
 

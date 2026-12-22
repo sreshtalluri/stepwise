@@ -9,6 +9,14 @@ permission to use. Anyone with a lesson link can open it or request removal.
 
 ## Trial behavior
 
+- In a finished lesson, tap the step title below the video on a phone.
+  Try **Moves** to repeat a short section or **Details** for smaller pieces.
+  The small figures show the selected dancer at each step’s **Freeze pose**
+  frame. A step with incomplete tracking keeps its text cue. **Mirror** flips
+  the figures with the video.
+- Try a move at **0.5×**, tap **Got it**, then reopen the step list and
+  choose **Join previous**. Refresh the page to check the learned mark.
+  Each device keeps its own progress.
 - Clips can be up to 180 seconds. The detector groups dancers by routine.
   Up to six routine leads get an automatic 3D model. The other active dancers
   are selectable in the video. Missing-dancer recovery is opt in.

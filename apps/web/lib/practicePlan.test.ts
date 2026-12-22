@@ -54,6 +54,16 @@ test("cues need observed points, and timing uses a variable pulse", () => {
   assert.deepEqual(measureMotion(empty, 1), []);
 });
 
+test("freeze on the strongest observed lift with both hands up inside this step", () => {
+  const lifts = moves(12).map((f, i) => ({
+    ...f, highHands: i < 3 || i >= 7,
+    handHeight: i === 1 ? 1.8 : i === 4 || i === 11 ? 2 : 1.3,
+  }));
+  const [step] = sections([0, lifts[11].t], lifts);
+  assert.equal(step.title, "Hands up high");
+  assert.equal(step.moment, lifts[1].t);
+});
+
 test("jump to a late entrance after sustained motion, whether waiting or absent", () => {
   function detection(fps: number, start: number, end: number, absent = false, rests = false): Detections {
     const times = Array.from({ length: 15 * fps }, (_, i) => i / fps);

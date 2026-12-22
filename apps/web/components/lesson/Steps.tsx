@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Check, ChevronRight, ChevronsRight, ChevronLeft, Play, Pause, Repeat2, Scissors, Pencil, Undo2, ArrowRight, Link2, Clock3 } from "lucide-react";
 import { countAtTime, timeOfCount } from "../../../../packages/navigation/src/core";
 import { stepKey } from "../../lib/notebook";
+import { figureParts } from "../../lib/countoff";
+import { detectionIndex } from "../../lib/flow";
+import type { Pose } from "../../lib/performers";
+import { stepPose } from "../../lib/stepPose";
 import { stepRange, type Detail } from "../../lib/practicePlan";
 import { clock } from "../../lib/transport";
 import type { Lesson } from "../LessonViewer";
@@ -12,9 +16,22 @@ type Props = { l: Lesson; p: Practice; edit: (i: number) => void; close?: () => 
 
 const levels: [Detail, string][] = [["phrase", "Phrases"], ["move", "Moves"], ["detail", "Details"]];
 
+// Use the same frame as Freeze pose, without decoding the video again.
+const PosePreview = memo(function PosePreview({ pose, aspect }: { pose: Pose; aspect: number }) {
+  const points = stepPose(pose, aspect);
+  if (!points) return null;
+  const { lines, head, r } = figureParts(points, 15);
+  const path = lines.map(line => "M" + line.map(([x, y]) => Math.round(x) + " " + Math.round(y)).join("L")).join("");
+  return <svg className="st-pose" viewBox="-120 -120 240 240" aria-hidden="true">
+    <path d={path} stroke="currentColor" strokeWidth={r} strokeLinecap="round" strokeLinejoin="round" fill="none"/>
+    <circle cx={head[0]} cy={head[1]} r={r} fill="var(--orange)"/>
+  </svg>;
+});
+
 export function Steps({ l, p, edit, close }: Props) {
   const list = useRef<HTMLDivElement>(null);
-  const { index, current, steps, book, active, learned, progress, motion } = p;
+  const { index, current, steps, book, active, learned, progress, motion, track } = p;
+  const dancer = track?.dancers.find(d => d.id === l.trackId);
   const isLoop = active >= 0;
   const finished = steps.length && progress === steps.length;
   const [confirm, setConfirm] = useState<Detail | null>(null);
@@ -61,7 +78,7 @@ export function Steps({ l, p, edit, close }: Props) {
           (p.trimmed || book.intro) && <button onClick={() => p.includeAll(!book.intro)}>{book.intro ? "Trim pauses" : "Include all"}</button>}
       </div>
     </div>
-    <div ref={list} className="st-step-list" role="list" aria-label="Practice steps" onWheel={() => setBrowsing(true)} onTouchMove={() => setBrowsing(true)}>
+    <div ref={list} className="st-step-list" data-mirror={l.mirrored} role="list" aria-label="Practice steps" onWheel={() => setBrowsing(true)} onTouchMove={() => setBrowsing(true)}>
       {steps.map((s, i) => {
         const done = learned.has(stepKey(s));
         const selected = index === i;
@@ -73,6 +90,8 @@ export function Steps({ l, p, edit, close }: Props) {
             </span>
             <span><b>{s.title}</b><small>{stepRange(l.structure.grid, s)} <span>·</span> {clock(s.start)}</small></span>
             {active === i && <Repeat2 size={17}/>}
+            {track && dancer && s.moment != null && <PosePreview
+              pose={dancer.points[detectionIndex(track, s.moment)]} aspect={track.width / track.height}/>}
           </button>
           <button className="st-edit" onClick={() => edit(i)} aria-label={"Edit step " + (i + 1)}><Pencil size={15}/></button>
         </div>;

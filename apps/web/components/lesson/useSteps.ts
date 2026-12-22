@@ -47,12 +47,12 @@ export function useSteps(l: Lesson) {
     save(key, initial, patch);
   }
 
-  const frames = useMemo(() => {
-    if (trackId == null) return [];
-    const track = detections?.dancers.some((d) => d.id === trackId) ? detections :
+  const track = useMemo(() => {
+    if (trackId == null) return null;
+    return detections?.dancers.some((d) => d.id === trackId) ? detections :
       doc ? projectedTrack(doc, selected) : null;
-    return measureMotion(track, trackId);
   }, [doc, detections, trackId, selected]);
+  const frames = useMemo(() => measureMotion(track, trackId), [track, trackId]);
   const sample = lessonId === SAMPLE_ID;
   const plan = useMemo(() => sample ? {
     steps: sampleSteps(book.detail, endS), motion: true, trimmed: false,
@@ -141,7 +141,7 @@ export function useSteps(l: Lesson) {
     update((current) => noteStep(current, step, { title }, !sample));
   }
 
-  return { book, steps, index, current, progress, learned, resume, active, joined: joined >= 0,
+  return { book, steps, track, index, current, progress, learned, resume, active, joined: joined >= 0,
     sample, motion: plan.motion, trimmed: plan.trimmed, saveError, practice, edit, mark, changeDetail, rename,
     includeAll: (intro: boolean) => update(() => ({ intro })), reset: () => changeDetail(book.detail) };
 }
