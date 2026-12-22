@@ -220,6 +220,32 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await press("Done");
     });
 
+    test("home controls wait for hydration, then seek count four", async () => {
+      let releaseScripts;
+      const scriptsReady = new Promise(resolve => { releaseScripts = resolve; });
+      await page.route("**/_next/static/**/*.js*", async route => {
+        await scriptsReady;
+        await route.continue();
+      });
+      try {
+        await page.goto("/", { waitUntil: "commit" });
+        assert.ok(await button(page, "Preview count 4").isDisabled());
+        assert.ok(await button(page, "Choose a video").isDisabled());
+        for (const text of ["Loading sample controls", "Loading video controls"]) {
+          await page.getByRole("status").filter({ hasText: text }).waitFor({ state: "attached" });
+        }
+        assert.equal(await page.getByRole("link", { name: /Try the lesson/ }).first().getAttribute("href"), sample);
+      } finally {
+        releaseScripts();
+      }
+      await press("Preview count 4");
+      assert.ok(await button(page, "Choose a video").isEnabled());
+      await page.waitForFunction(() => {
+        const video = document.querySelector(".home-example video");
+        return video?.readyState >= 2 && Math.abs(video.currentTime - 1.8) < .04;
+      });
+    });
+
     test("choose an eight, draw a loop and adjust either beat without losing a paused frame", async () => {
       await visit(sample);
       await ready(page);

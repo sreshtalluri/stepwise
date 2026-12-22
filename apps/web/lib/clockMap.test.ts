@@ -9,8 +9,10 @@ const map: TimeMap = { output: 100, input: 4, rate: 0.5, loop: [4, 6] };
 
 test("a fresh start keeps the first beat and brings the playing video onto its clock", () => {
   for (const rate of [.5, .75, 1, 1.5, 2]) {
-    const { ahead, easeS, blockMs } = playStart(rate, 0);
-    assert.ok(ahead * 1000 > blockMs / 2);
+    const { ahead, easeS, blockMs, preRollS } = playStart(rate, 0);
+    assert.ok((ahead - preRollS) * 1000 > blockMs / 2);
+    assert.ok(ahead < .12, "the first click fits in the metronome lookahead");
+    if (rate >= 1) assert.ok(preRollS >= .02);
     const timing = { output: ahead, input: 1.2, rate, loop: null };
     near(mediaAt(timing, ahead), 1.2);
     near(mediaAt(timing, easeS), 1.2 + .25 * easeS);

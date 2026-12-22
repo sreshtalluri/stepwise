@@ -12,6 +12,7 @@ import { setLocalInput } from "../../lib/localLesson";
 import { MAX_AUDIO_BYTES, MAX_DIRECT_BYTES, MAX_SECONDS, submitFile, submitLink } from "../../lib/submit";
 import { clock } from "../../lib/transport";
 import { frameSource, probeVideo, seekFrame, type VideoInfo } from "../../lib/video";
+import { useHydrated } from "./useHydrated";
 import "./import.css";
 
 function TikTokOption({ url, id }: { url: string; id?: string }) {
@@ -142,6 +143,7 @@ function Preview({ src, song, offset, duration }: { src: string; song: string; o
 }
 
 export default function ImportDesk({ compact = false }: { compact?: boolean }) {
+  const hydrated = useHydrated();
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
   const music = useRef<HTMLInputElement>(null);
@@ -253,7 +255,7 @@ export default function ImportDesk({ compact = false }: { compact?: boolean }) {
   }
   const upload = () => input.current?.click();
   const chooseSong = () => music.current?.click();
-  const fileButton = <button className="im-upload" type="button" onClick={upload} disabled={busy}
+  const fileButton = <button className="im-upload" type="button" onClick={upload} disabled={!hydrated || busy}
     data-drop={drag} onDragOver={(e) => { e.preventDefault();setDrag(true); }} onDragLeave={() => setDrag(false)}
     onDrop={(e) => { e.preventDefault();setDrag(false);choose(e.dataTransfer.files?.[0]); }}>
     <Upload size={21}/><span>{drag ? "Drop your video" : "Choose a video"}</span><ChevronRight size={19}/>
@@ -263,9 +265,10 @@ export default function ImportDesk({ compact = false }: { compact?: boolean }) {
     <input type="text" inputMode="url" ref={linkInput} aria-label={copy.link.label} placeholder="Paste a video link"
       autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={8192} autoComplete="off"
       value={link} onChange={(e) => { setLink(e.target.value); setError(""); }}/>
-    <button type="submit" disabled={!link.trim()} aria-label="Use video link"><ArrowRight size={21}/></button>
+    <button type="submit" disabled={!hydrated || !link.trim()} aria-label="Use video link"><ArrowRight size={21}/></button>
   </form>;
-  const entry = <div className="im-entry">
+  const entry = <div className="im-entry" aria-busy={!hydrated}>
+    {!hydrated && <span className="sr-only" role="status">Loading video controls</span>}
     {fileButton}
     <div className="im-or"><span/>or<span/></div>
     {linkForm}

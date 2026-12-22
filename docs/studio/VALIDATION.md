@@ -129,6 +129,12 @@ All 11 audio checks passed at `8c95629`. The hosted tests used a generated 100 B
 - The browser suite exercises timing edits, moving a cut, splitting steps, joining movements, marking steps learned and switching dancers. One case names a step while a job finishes. The interval must stay fixed even if the suggested cuts change. Another simulates a full browser store. A short screen previously hid the save warning. The updated view keeps that warning visible and edits usable in memory.
 - New named or learned intervals are kept per dancer and level of detail. Notes made before this change use the original interval keys. A browser cannot recover work if its local site data is cleared. A shared lesson URL does not carry the learner's private edits.
 
+### Release checks for the beat editor
+
+The shared-routine duet starts with a pickup. In mobile WebKit, **Loop** offered the first complete eight from 1.1005 to 5.1003 seconds. **Next eight** selected 5.1003 to 9.1001. Moving the start one beat later chose 5.6003. **1 → next 1** restored the full eight. Safari in the iPhone simulator also exercised a drag across the numbered ruler and both handles.
+
+Repeated 2× starts exposed a short first note that could be nearly silent, depending on when the first audio block arrived. At normal speed or faster, the player now renders 25 ms of muted audio before the chosen count. The browser checks place a loud signal just before the second eight, check for silence before the cut, and compare the first note and both wraps to the metronome. A separate slow-load check holds the app scripts back, checks the sample and upload controls, then releases them and seeks straight to count 4.
+
 ## Coverage and isolation
 
 - At `8c95629`, all 63 hosted journeys passed, 21 each on desktop Chromium, WebKit emulating a 375 × 667 touch screen and Chromium emulating a Pixel 7. Layout checks include 320 × 568, 667 × 320 and 1920 × 1080. Automated axe checks sample the main pages and dialogs. The link field showed one outline with the iOS keyboard visible. Tabbing to the submit button moved the outline to the button.

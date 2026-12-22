@@ -26,13 +26,17 @@ export interface TimeMap {
  * pre-echo stretches across much of a beat, so use a shorter block. */
 export function playStart(rate: number, offsetMs: number) {
   const blockMs = rate <= .35 ? 48 : 120;
-  const ahead = (blockMs / 2 + 18) / 1000;
+  // At 1–2× the first analysis window can miss most of a short drum
+  // hit. Render a little earlier in silence, keeping the audible count
+  // and the picture tied to the requested frame.
+  const preRollS = rate >= 1 ? .025 : 0;
+  const ahead = (blockMs / 2 + 18) / 1000 + preRollS;
   // Let the muted video start in the user's gesture. Ease it in at the
   // minimum supported rate, until picture and sound meet. A decoder
   // already waiting for a seek needs no extra hold.
   const lead = Math.max(0, ahead + offsetMs / 1000);
   const easeS = rate <= .25 ? 0 : Math.min(.19, lead * rate / (rate - .25));
-  return { blockMs, ahead, easeS };
+  return { blockMs, ahead, easeS, preRollS };
 }
 
 const raw = (map: TimeMap, at: number) => map.input + (at - map.output) * map.rate;

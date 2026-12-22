@@ -340,6 +340,7 @@ export function useMetronome(
       for (const c of clicksAhead({ grid, loop, t, rate, lookahead: LOOKAHEAD_S + Math.max(lead, 0), mode, wrap: !!clock })) {
         const when = now + c.in - lead;
         if (when < now) continue; // too late to sound on time
+        if (clock && when < clock.audibleFrom - 1e-6) continue; // before the requested frame
         if (when < last + gap) continue; // already booked on an earlier tick
         blip(when, c.label);
         last = when;

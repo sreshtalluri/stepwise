@@ -49,6 +49,8 @@ export interface AudioClock {
   readonly starting: boolean;
   /** Music is coming from here right now (else the video's own sound is). */
   engaged: boolean;
+  /** Don't click or show an earlier count while rendering a fresh play. */
+  audibleFrom: number;
   rate: number;
   /** Media seconds the music plays at context time `at`. Valid while engaged. */
   mediaAt(at: number): number;
@@ -335,6 +337,7 @@ export function useAudioClock(
     let lastFix = 0;
     let raf = 0;
     const gain = ctx.createGain();
+    const gate = ctx.createGain();
     gain.gain.value = volume; // linear, as video.volume was
     gain.connect(ctx.destination);
     gainRef.current = gain;
@@ -364,9 +367,10 @@ export function useAudioClock(
       },
       get starting() { return requested != null; },
       engaged: false,
+      audibleFrom: 0,
       rate: speedRef.current,
       mediaAt: (at) => mediaAt(map, at),
-      heardAt: (perfMs) => mediaAt(map, heard(perfMs)),
+      heardAt: (perfMs) => mediaAt(map, Math.max(clock.audibleFrom, heard(perfMs))),
       get loop() {
         return map.loop;
       },
@@ -379,10 +383,11 @@ export function useAudioClock(
 
     // The worklet compensates its own analysis latency in steady state.
     // Schedule early enough to render the very first attack on a new play.
-    const book = (input: number, ahead = AHEAD_S) => {
-      const output = ctx.currentTime + ahead;
+    const book = (input: number, ahead = AHEAD_S, freshPlay = false) => {
+      const now = ctx.currentTime;
+      const output = now + ahead;
       const rate = speedRef.current;
-      const desired = playStart(rate, 0).blockMs;
+      const { blockMs: desired, preRollS } = playStart(rate, 0);
       if (desired !== blockMs) {
         blockMs = desired;
         stretch.configure({ blockMs: desired, intervalMs: desired / 4 });
@@ -390,10 +395,22 @@ export function useAudioClock(
       map = { output, input, rate, loop: loopFor(loopRef.current, input) };
       wrapsSeen = 0;
       preSeeked = false;
+      // The worklet zero-pads negative samples at the start of a file.
+      // In the middle of a song, keep the previous beat out of the
+      // speakers too. A live speed or loop edit should stay continuous.
+      const warmup = freshPlay ? Math.min(ahead, preRollS) : 0;
+      if (freshPlay || !clock.engaged) {
+        clock.audibleFrom = freshPlay ? output : now;
+        gate.gain.cancelScheduledValues(now);
+        gate.gain.setValueAtTime(0, now);
+        gate.gain.setValueAtTime(0, clock.audibleFrom);
+        gate.gain.linearRampToValueAtTime(1, clock.audibleFrom + .001);
+      }
       // Always both loop edges: a new segment inherits the last one's.
       // `shift`: where media time sits in the decoded buffer (audioShiftS).
       stretch.schedule({
-        active: true, output, input: Math.max(0, input + shift), rate,
+        active: true, output: output - warmup,
+        input: Math.max(0, input + shift) - warmup * rate, rate,
         loopStart: map.loop ? map.loop[0] + shift : 0, loopEnd: map.loop ? map.loop[1] + shift : 0,
       });
       clock.engaged = true;
@@ -431,7 +448,7 @@ export function useAudioClock(
       video.muted = true;
       if (target != null) {
         const { ahead, easeS } = playStart(speedRef.current, offsetRef.current);
-        book(from, ahead);
+        book(from, ahead, true);
         if (easeS > 0 && !video.seeking) {
           easeUntil = ctx.currentTime + easeS;
           video.playbackRate = .25;
@@ -447,6 +464,8 @@ export function useAudioClock(
       finishEase();
       requested = undefined;
       if (!stretch) return;
+      gate.gain.cancelScheduledValues(ctx.currentTime);
+      gate.gain.setValueAtTime(0, ctx.currentTime);
       stretch.schedule({ active: false, output: ctx.currentTime });
       clock.engaged = false;
       changed();
@@ -455,7 +474,7 @@ export function useAudioClock(
     restart.current = () => {
       if (!clock.engaged) return;
       if (ctx.currentTime < map.output) {
-        book(map.input, map.output - ctx.currentTime);
+        book(map.input, map.output - ctx.currentTime, clock.audibleFrom === map.output);
         return;
       }
       finishEase();
@@ -595,7 +614,8 @@ export function useAudioClock(
         if (cancelled) return stretch.disconnect();
         await stretch.addBuffers(channels.map((c) => c.slice()));
         if (cancelled) return stretch.disconnect();
-        stretch.connect(gain);
+        stretch.connect(gate);
+        gate.connect(gain);
         clockRef.current = clock;
         video.addEventListener("play", onPlay);
         video.addEventListener("pause", onPause);
@@ -631,6 +651,7 @@ export function useAudioClock(
         stretch.schedule({ active: false, output: ctx.currentTime });
         stretch.disconnect();
       }
+      gate.disconnect();
       gain.disconnect();
       video.muted = false;
       video.playbackRate = speedRef.current;

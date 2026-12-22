@@ -17,7 +17,7 @@ const laps = Number(process.env.STUDIO_AUDIO_LAPS ?? 2);
 assert.ok(Number.isInteger(laps) && laps >= 1 && laps <= 20, "Use 1 to 20 full laps");
 
 // A distinct transient every count. Output is a 16-bit mono PCM WAV.
-function pulses() {
+function pulses(beforeEight = false) {
   const sr = 44100, n = sr * interval * 24;
   const wav = Buffer.alloc(44 + n * 2);
   wav.write("RIFF");
@@ -34,7 +34,12 @@ function pulses() {
   wav.writeUInt32LE(2 * n, 40);
   for (let i = 0; i < n; ++i) {
     const t = (i % (sr * interval)) / sr;
-    const sample = Math.sin(2 * Math.PI * 570 * t) * Math.min(1, t / .001) * Math.exp(-52 * t);
+    // A distinct sound immediately before the selected eight would leak
+    // through if the stretcher's pre-roll went straight to the speakers.
+    const before = 8 * interval - i / sr;
+    const sample = beforeEight && before > .015 && before < .08
+      ? Math.sin(2 * Math.PI * 440 * before)
+      : Math.sin(2 * Math.PI * 570 * t) * Math.min(1, t / .001) * Math.exp(-52 * t);
     wav.writeInt16LE(Math.round(26000 * sample), 44 + i * 2);
   }
   return wav;
@@ -46,7 +51,8 @@ function instrument() {
   window.__metronomeLog = [];
   AudioNode.prototype.connect = function (dest, ...rest) {
     if (this instanceof GainNode && dest === this.context.destination) window.gains.push(this);
-    if (this instanceof AudioWorkletNode && dest instanceof GainNode) window.music = dest;
+    // Follow the worklet through its start gate to the final volume control.
+    if ((this instanceof AudioWorkletNode || this === window.music) && dest instanceof GainNode) window.music = dest;
     return connect.call(this, dest, ...rest);
   };
 }
@@ -130,7 +136,7 @@ async function measure(browser, rate, touch, race = false, length = 2) {
       switch (new URL(req.url()).pathname.split("/").pop()) {
         case "result": return route.fulfill({ contentType: "application/json", body: lesson });
         case "video": return route.continue({ url: new URL("/sample/side-to-side.mp4", origin).href });
-        case "audio": return route.fulfill({ contentType: "audio/wav", body: pulses() });
+        case "audio": return route.fulfill({ contentType: "audio/wav", body: pulses(length === 8) });
         default: return route.fulfill({ status: 404 });
       }
     });
@@ -164,12 +170,18 @@ async function measure(browser, rate, touch, race = false, length = 2) {
     }), attacks);
     const offsets = [];
     const errors = [];
+    // One 128-sample block straddles the boundary at 44.1/48 kHz.
+    for (const blocks of [levels.song, levels.click]) {
+      assert.ok(blocks.every(([time, peak]) => time >= clicks[0].when - .004 || peak < .001),
+        "Sound escaped before the requested first count");
+    }
     for (const [i, click] of clicks.entries()) {
       assert.equal(click.label, 1 + i % length, "Expected one click per count, including across the loop boundary");
       if (i) assert.ok(Math.abs(click.when - clicks[i-1].when - interval / rate) < .008, "Uneven clicks");
       const song = attack(levels.song, click.when, rate, "song");
       const tick = attack(levels.click, click.when, rate, "metronome");
-      assert.ok(song.peak > .12, "The first attack was cut off");
+      const minPeak = i === 0 && rate >= 1 ? .25 : .12;
+      assert.ok(song.peak > minPeak, "Quiet attack at count " + (i + 1) + ": " + song.peak);
       const delta = Math.abs(song.half - tick.half);
       assert.ok(delta < 35, "Audible offset " + JSON.stringify({ song, tick }));
       errors.push(delta);
@@ -196,6 +208,8 @@ for (const engine of [chromium, webkit]) {
       }
       await t.test("1 to the next 1, two full eights without a duplicate click", () =>
         measure(browser, 1, engine === webkit, false, 8));
+      await t.test("fast start in the middle of a song keeps the preceding sound out", () =>
+        measure(browser, 2, engine === webkit, false, 8));
       if (engine === chromium) {
         await t.test("timer during play startup", () => measure(browser, 1, false, true));
       }
