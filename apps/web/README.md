@@ -1,13 +1,14 @@
-# apps/web — lesson viewer (W5)
+# Stepwise web app
 
-The 3D lesson viewer. Reads `MotionResult v1` from `packages/motion-contract` and
-renders it beside the source video.
+The app supports file and link imports, on-device practice, guided lessons
+and synchronized 3D views built from the motion contract.
 
 ## Running it
 
 ```bash
 npm install
 npm run assets   # REQUIRED FIRST — builds the dev GLB/video/JSON into public/fixtures
+npm run assets:counts  # optional, enables on-device refinement before starting Next
 npm run dev      # http://localhost:3000
 npm test         # pure-logic checks in lib/
 ```
@@ -16,8 +17,39 @@ npm test         # pure-logic checks in lib/
 contract fixtures by `scripts/build-fixture-assets.mjs`. That script needs `ffmpeg`
 for the stand-in videos; without it the 3D still works and the videos are skipped.
 
-Three lessons are wired up: `/lesson/good-lesson`, `/lesson/failure-lesson`,
-`/lesson/two-dancers`.
+Start with `/lesson/side-to-side`. Development also serves synthetic contract
+fixtures, including `/lesson/good-lesson` and `/lesson/two-dancers`.
+
+## On-device counts
+
+The local player starts with `lib/quickPulse.ts`. **Refine counts on device**
+loads an optional Web Worker from the site's own origin. The model and WASM
+runtime total about 25 MB. Audio stays in the browser. Reopening the same file
+with the same music and offset reuses the numeric grid. Manual edits win over
+either estimate. The full cloud pipeline uses the [Python detector](../../packages/beat-detect/README.md).
+
+`npm run cf:build` includes the optional assets. For development, rerun
+`npm run assets:counts` after changing worker sources. Restart Next if the
+worker became available after startup. The build verifies pinned downloads
+and puts the model and license notices in the ignored `public/device-counts/`
+directory. A plain build without those assets still offers quick counts.
+
+To replace the model, adapt `lib/deviceModel.ts` to return two 50 Hz logit
+tracks and change the pinned asset in `scripts/build-device-counts.mjs`
+and its URL in `lib/deviceDetector.worker.ts`. If the model needs different
+features, update `lib/deviceMel.ts`. The grid fitter and the choice of
+1 versus 5 live in `lib/devicePulse.ts`. Bump the revision in
+`lib/deviceTiming.ts` when a different estimate should replace saved
+suggestions. Keep human edits intact.
+
+With permission to use the matching local recordings in `~/.stepwise-clips`,
+compare tempo, bar and eight against the project's existing labels. This
+requires ffmpeg and generated detector assets. The script prints aggregates.
+
+```sh
+node --import tsx scripts/measure-device-counts.mjs --cuts --excerpts
+STUDIO_DEVICE_COUNTS=1 STUDIO_PROFILES=desktop,phone,android npm run test:browser
+```
 
 ## The parts worth knowing
 
@@ -57,8 +89,14 @@ import { RemoveLessonMenuItem } from "./RemoveLessonDialog";
 "My lessons" (`lib/myLessons.ts`) is recorded by `components/LessonLoader.tsx`;
 nothing on the lesson page needs to call it.
 
-## Not in this package
+## Timing tools
 
-The count strip, parts list, part editing and count anchoring are W6. The marketing
-site, upload, processing screen and reveal orbit are W7. The A-B loop here is
-time-based; snapping its edges to count boundaries belongs with the count strip.
+In **Loop**, choose an eight and tap **1 → next 1** for a full eight.
+Drag between numbers or move either handle. **From** plays and **Until**
+marks the boundary where playback returns to **From**. A drag across the
+main count buttons includes both touched counts. **Exact time** keeps the
+A and B controls and 50 ms adjustments available.
+
+After changing count 1 or the tempo, expand **Export this timing correction**
+in **Counts and timing**. The [local review tool](../../evaluation/README.md#review-count-1-corrections)
+compares the suggested and corrected grids.

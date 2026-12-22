@@ -1,0 +1,102 @@
+.watch-practice > section { width: min(100% - 28px, 860px); margin: 10px auto 36px; }
+.watch-heading, .watch-row, .watch-heading a { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.watch-heading h1 { font: 690 clamp(25px,4vw,42px)/1.08 var(--font-display); letter-spacing: -.05em; margin: 0; }
+.watch-heading a { font-size: 14px; }
+.watch-frame { margin: 15px 0; width: 100%; min-width: 200px; aspect-ratio: 16/9; min-height: 210px; max-height: 55dvh; }
+.watch-frame iframe { width: 100%; height: 100%; min-height: 210px; display: block; border: 0; }
+.watch-practice fieldset { padding: 0; margin: 0; border: none; display: grid; gap: 11px; }
+.watch-count { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; }
+.watch-practice button, .watch-practice select { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 44px; border-radius: 11px; background: var(--paper-sunk); color: var(--ink); font-size: 15px; font-weight: 600; border: none; }
+.watch-row button, .watch-row select { padding: 0 12px; flex: 1 1 auto; }
+.watch-row span { font-size: 14px; color: var(--ink-muted); min-width: 78px; }
+.watch-practice button:disabled { opacity: .52; }
+.watch-count button { font: 640 24px var(--font-display); touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.watch-count button[data-loop="true"] { background: #ffdfb7; }
+.watch-practice button[aria-current], .watch-practice button[aria-pressed="true"] { background: var(--accent); }
+.watch-practice .watch-play { background: var(--ink); color: var(--paper); }
+.watch-practice section p { margin-top: 12px; color: var(--ink-muted); font-size: 14px; }
+.watch-practice p a { font-weight: 600; text-decoration: underline; }
+@media(max-width:480px) {
+  .watch-heading a { font-size: 12px; gap: 4px; }
+  .watch-heading h1 { font-size: 23px; }
+  .watch-row { gap: 4px; }
+  .watch-row :is(button,select) { font-size: 13px; min-width: 34px; padding: 4px 6px; gap: 4px; }
+  .watch-row span { min-width: 0; font-size: 12px; }
+}
+@media(max-width:359px) {
+  .watch-row svg + span, .watch-row .watch-play svg, .watch-row button[aria-pressed] svg { display: none; }
+}
+.watch-practice .watch-start {
+  margin: 0 0 12px;
+  background: var(--paper-sunk);
+  padding: 12px 14px;
+  border-radius: 12px;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 14px;
+}
+.watch-start > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; }
+.watch-start a { text-decoration: underline; }
+.watch-start button { padding-inline: 12px; background: var(--ink); color: var(--paper); font-size: 14px; }
+.watch-practice .watch-eights button {
+  font-size: 14px;
+  background: transparent;
+  border: 1px solid var(--line);
+  padding-inline: 6px;
+}
+@media (max-width: 400px), (max-height: 500px) {
+  .watch-practice .watch-eights button { font-size: 13px; padding-inline: 3px; }
+}
+.watch-practice fieldset, .watch-panel { min-width: 0; }
+.watch-practice[data-provider="TikTok"] > section {
+  max-width: 940px;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(240px, .92fr) minmax(320px, 1.08fr);
+  align-items: start;
+}
+.watch-practice[data-provider="TikTok"] .watch-heading { grid-column: 1/-1; }
+.watch-practice[data-provider="TikTok"] .watch-frame {
+  aspect-ratio: 9/16;
+  width: 100%;
+  max-height: min(75dvh, 710px);
+  margin: 0 auto;
+  background: #171613;
+  border-radius: 16px;
+  overflow: hidden;
+}
+.watch-practice[data-provider="TikTok"] .watch-panel {
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+@media (max-width: 724px) {
+  .watch-practice[data-provider="TikTok"] > section { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .watch-practice[data-provider="TikTok"] .watch-frame { max-height: clamp(210px, 46dvh, 500px); }
+  .watch-practice[data-provider="TikTok"] .watch-panel { padding: 0; border: none; background: transparent; }
+  .watch-practice .watch-start { padding-block: 8px; }
+  .watch-practice fieldset { gap: 7px; }
+}
+@media (max-height: 500px) and (min-width: 568px) {
+  .watch-practice > .fd-nav { display: none; }
+  .watch-practice > section, .watch-practice[data-provider="TikTok"] > section {
+    display: grid;
+    grid-template-columns: minmax(206px, 1fr) minmax(290px, 1fr);
+    gap: 10px;
+    align-items: start;
+  }
+  .watch-practice .watch-heading { grid-column: 1/-1; }
+  .watch-practice .watch-heading h1 { font-size: 21px; }
+  .watch-practice .watch-frame, .watch-practice[data-provider="TikTok"] .watch-frame {
+    position: sticky;
+    top: 4px;
+    height: calc(100dvh - 58px);
+    max-height: none;
+    margin: 0;
+  }
+  .watch-row :is(button,select) { min-width: 32px; padding-inline: 6px; font-size: 13px; }
+  .watch-row { gap: 4px; }
+  .watch-row span { min-width: auto; font-size: 12px; }
+  .watch-practice[data-provider="TikTok"] .watch-panel { padding: 0; border: none; background: transparent; }
+}

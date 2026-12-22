@@ -26,6 +26,8 @@ what license the surrounding code carries.
 | three.js, `@react-three/fiber`, `drei` | MIT | `MIT` | Preserve copyright/license notice if redistributed (standard for a bundled frontend build — the notice ships in bundled license comments / a generated `THIRD-PARTY-NOTICES` file at build time, not this repo's source tree). |
 | Next.js | MIT | `MIT` | Same as above. |
 | React | MIT | `MIT` | Same as above. Note the version constraint from PRD §3: `@react-three/fiber` 9.7 peers on `react >=19 <19.3`. |
+| Beat This! on-device model (`small0-v2.onnx`) | MIT | `MIT` | ONNX conversion redistributed by [ashudesai/songbird-models](https://huggingface.co/ashudesai/songbird-models/tree/813eff2f8a91c564783f6194b062ade2b46a3ed6), derived from the original model by Francesco Foscarin, Jan Schlüter and Gerhard Widmer ([CPJKU/beat_this](https://github.com/CPJKU/beat_this), ISMIR 2024). The published model card and original Beat This! MIT license accompany the pinned ONNX weights in `public/device-counts/`. |
+| ONNX Runtime Web (`onnxruntime-web@1.31.1`) | MIT with third-party notices | `MIT` | Browser inference uses the bundled WASM backend. The build serves Microsoft's [license](https://github.com/microsoft/onnxruntime/blob/6af1a932e2286d5c58166085d24c68783033edee/LICENSE) and [third-party notices](https://github.com/microsoft/onnxruntime/blob/6af1a932e2286d5c58166085d24c68783033edee/ThirdPartyNotices.txt) from the matching release alongside the worker and WASM in `public/device-counts/`. |
 
 ## SAM License obligations, in full
 

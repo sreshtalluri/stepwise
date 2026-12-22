@@ -14,10 +14,29 @@ import { rememberLocalClip } from "./jobStatus";
 export type Failure = "limit" | "invite" | "refused" | "file" | "unreachable";
 export type Submitted = { jobId: string } | { error: string; kind: Failure };
 
-const MAX_SECONDS = 60;
+export const MAX_SECONDS = 180;
+export const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
+export interface FileOptions {
+  signal?: AbortSignal;
+  onProgress?: (pct: number) => void;
+  invite?: string;
+  audio?: File;
+  audioOffsetS?: number;
+}
+
+function addAudio(body: FormData, { audio, audioOffsetS = 0 }: FileOptions) {
+  if (!audio) return;
+  body.append("audio", audio);
+  body.append("audio_offset_s", String(audioOffsetS));
+}
+
+function auth(invite?: string): Record<string, string> {
+  return invite ? { "X-Invite-Code": invite } : {};
+}
+
 /**
  * Cloudflare's edge refuses a request body over 100 MB before the service sees it
- * (the service itself allows 200 MB, services/motion-api/api.py MAX_UPLOAD_BYTES),
+ * (the service itself allows 100 MiB, services/motion-api/api.py MAX_UPLOAD_BYTES),
  * so the smaller is the real limit: stopped here, before a long upload fails at the end.
  */
 export const MAX_FILE_BYTES = 100_000_000;
@@ -56,12 +75,12 @@ export async function failureFrom(res: Response, fallback: string): Promise<{ er
   return { error: message, kind };
 }
 
-export async function submitLink(url: string, invite: string): Promise<Submitted> {
+export async function submitLink(url: string, invite: string, signal?: AbortSignal): Promise<Submitted> {
   try {
     const res = await fetch("/api/clips/link", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Invite-Code": invite },
-      body: JSON.stringify({ url: url.trim() }),
+      body: JSON.stringify({ url: url.trim() }), signal,
     });
     if (!res.ok) return failureFrom(res, copy.linkErrors.unreachable);
     const body = (await res.json().catch(() => null)) as { job_id?: string } | null;
@@ -81,27 +100,31 @@ export async function submitLink(url: string, invite: string): Promise<Submitted
  */
 export async function submitFile(
   file: File,
-  { onProgress, signal }: { onProgress?: (pct: number) => void; signal?: AbortSignal } = {},
+  options: FileOptions = {},
 ): Promise<Submitted> {
-  if (!file.type.startsWith("video/")) return { error: copy.errors.wrongType, kind: "file" };
+  const { onProgress, signal, invite, audio } = options;
+  if (audio && audio.size > MAX_AUDIO_BYTES) return { error: copy.errors.audioTooLarge, kind: "file" };
+  if (!file.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|mkv|avi|3gp)$/i.test(file.name)) return { error: copy.errors.wrongType, kind: "file" };
   if (file.size > MAX_DIRECT_BYTES) return { error: copy.errors.tooLargeDirect, kind: "file" };
   const seconds = await readDuration(file);
   // A clip whose duration cannot be read is not rejected here: the service
   // normalises with ffprobe and is the authority. Only a confidently over-long
   // clip is stopped, to save the upload.
-  if (seconds !== null && seconds > MAX_SECONDS + 0.5) return { error: copy.errors.tooLong, kind: "file" };
+  if (seconds !== null && seconds > MAX_SECONDS + 0.05) return { error: copy.errors.tooLong, kind: "file" };
 
   try {
     let res: Response;
-    if (file.size > MAX_FILE_BYTES) {
-      const direct = await sendDirect(file, (body, url) => send("PUT", url, body, onProgress, signal));
+    signal?.throwIfAborted();
+    if (file.size + (audio?.size ?? 0) + 4096 > MAX_FILE_BYTES) {
+      const direct = await sendDirect(file, (body, url) => send("PUT", url, body, onProgress, signal), undefined, options);
       if (!(direct instanceof Response)) return direct;
       res = direct;
     } else {
       const body = new FormData();
       // Field name and route both match services/motion-api's `POST /clips`.
       body.append("file", file);
-      res = await send("POST", "/api/clips", body, onProgress, signal);
+      addAudio(body, options);
+      res = await send("POST", "/api/clips", body, onProgress, signal, invite);
     }
     // Same rule as the link door: when the service explains the failure
     // (a 429 says when to come back), show its words, not ours.
@@ -109,7 +132,10 @@ export async function submitFile(
     const { job_id: jobId } = (await res.json()) as { job_id: string };
     // Not revoked: the processing screen plays this immediately, so there is
     // no dead time while the job runs (DESIGN.md §7c).
-    rememberLocalClip(jobId, URL.createObjectURL(file));
+    // With replacement music use the prepared clip, never the original song.
+    if (!audio && file.size <= 64 * 1024 * 1024 && document.createElement("video").canPlayType(file.type)) {
+      rememberLocalClip(jobId, URL.createObjectURL(file));
+    }
     return { jobId };
   } catch {
     return { error: copy.errors.uploadFailed, kind: "unreachable" };
@@ -118,14 +144,18 @@ export async function submitFile(
 
 /** XHR, not fetch: fetch cannot report upload progress. Rejects on a network failure or an abort. */
 function send(method: string, url: string, body: XMLHttpRequestBodyInit, onProgress?: (pct: number) => void,
-  signal?: AbortSignal): Promise<Response> {
+  signal?: AbortSignal, invite?: string): Promise<Response> {
   return new Promise<Response>((ok, fail) => {
     const xhr = new XMLHttpRequest();
+    signal?.throwIfAborted();
     xhr.open(method, url);
+    if (invite) xhr.setRequestHeader("X-Invite-Code", invite);
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.floor((100 * e.loaded) / e.total));
-    xhr.onload = () => ok(new Response(xhr.responseText, { status: xhr.status }));
+    xhr.onload = () => ok(new Response(xhr.status === 204 ? null : xhr.responseText, { status: xhr.status }));
     xhr.onerror = xhr.onabort = () => fail(new Error("upload failed"));
-    signal?.addEventListener("abort", () => xhr.abort());
+    const cancel = () => xhr.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    xhr.onloadend = () => signal?.removeEventListener("abort", cancel);
     xhr.send(body);
   });
 }
@@ -141,11 +171,13 @@ export async function sendDirect(
   file: File,
   put: (body: Blob, url: string) => Promise<Response>,
   fetchImpl: typeof fetch = (u, i) => fetch(u, i),
+  options: FileOptions = {},
 ): Promise<Response | { error: string; kind: Failure }> {
   // The exact byte count is signed into the PUT: R2 refuses a body of any other length.
   const start = await fetchImpl("/api/clips/direct", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...auth(options.invite) },
+    signal: options.signal,
     body: JSON.stringify({ bytes: file.size }),
   });
   if (start.status === 404) return { error: copy.errors.tooLarge, kind: "file" };
@@ -155,23 +187,36 @@ export async function sendDirect(
   if (file.size > max_bytes) return { error: copy.errors.tooLargeDirect, kind: "file" };
   const stored = await put(file, upload_url);
   if (!stored.ok) return { error: copy.errors.uploadFailed, kind: "unreachable" };
+  if (options.audio) {
+    const body = new FormData();
+    body.append("clip_id", clip_id);
+    addAudio(body, options);
+    return fetchImpl("/api/clips/finalize/audio", {
+      method: "POST", headers: auth(options.invite), body, signal: options.signal,
+    });
+  }
   return fetchImpl("/api/clips/finalize", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...auth(options.invite) },
+    signal: options.signal,
     body: JSON.stringify({ clip_id }),
   });
 }
 
 /** Duration in seconds, or null if the browser cannot tell us. */
-function readDuration(file: File): Promise<number | null> {
+export function readDuration(file: File): Promise<number | null> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const video = document.createElement("video");
     video.preload = "metadata";
     const done = (value: number | null) => {
+      clearTimeout(timer);
+      video.onloadedmetadata = video.onerror = null;
+      video.removeAttribute("src");
       URL.revokeObjectURL(url);
       resolve(value);
     };
+    const timer = setTimeout(() => done(null), 6000);
     video.onloadedmetadata = () => done(Number.isFinite(video.duration) ? video.duration : null);
     video.onerror = () => done(null);
     video.src = url;

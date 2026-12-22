@@ -172,7 +172,7 @@ def _proposed_counts(beats: dict | None, sample_times_s: list) -> dict | None:
     return {
         "count_one_s": count_one_s,
         "seconds_per_count": spc,
-        "count_total": max(1, int((end_s - count_one_s) // spc) + 1),
+        "count_total": max(1, int((end_s - count_one_s) / spc) + 1),
         "confidence": float(beats["confidence"]),
         "bpm": float(beats["bpm"]),
         "alternates": [
@@ -180,6 +180,8 @@ def _proposed_counts(beats: dict | None, sample_times_s: list) -> dict | None:
             for a in beats.get("alternates", [])
         ],
         "warnings": list(beats.get("warnings", [])),
+        **({"beat_times_s": beats["beat_times_s"]} if beats.get("beat_times_s") else {}),
+        **({"phrase_contrast": beats["phrase_contrast"]} if "phrase_contrast" in beats else {}),
         **({"count_one_alternates": ones} if ones else {}),
         # Absent from beats written before phase confidence existed: leave it
         # out rather than invent one (the UI then treats count 1 as it did before).
@@ -543,7 +545,8 @@ def build_motion_result(job_id: str, clip_id: str, npz_bytes: bytes | None,
         "model_report": {
             "pipeline_git_sha": "808b53c",
             "models": [
-                *([{"name": "Beat This! (final0 + small0)", "version": "beat-this==1.1.0", "license": "MIT",
+                *([{**(beats.get("model") or {"name": "Beat This! (final0 + small0)",
+                                              "version": "beat-this==1.1.0", "license": "MIT"}),
                     "license_flags": []}] if proposed_counts else []),
                 {"name": "rtmo-m", "version": "body7", "license": "Apache-2.0", "license_flags": []},
                 {"name": "bytetrack", "version": "upstream-main", "license": "MIT", "license_flags": []},

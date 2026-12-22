@@ -44,18 +44,11 @@ def _seed_extras(api, clip_id=CLIP, doc=None):  # noqa: F811
 
 @pytest.fixture()
 def spawns(api, monkeypatch):  # noqa: F811
-    """What `_add_extra_track_fn().spawn(...)` was called with, without
-    actually touching Modal (test_retention's `api` fixture stubs
-    `modal.Cls`/`modal.Dict`/`modal.FunctionCall` but not the plain
-    `modal.Function.from_name` this dispatch uses)."""
+    """Record dispatches on the shared GPU class without calling Modal."""
     calls: list[dict] = []
-
-    def from_name(app_name, name, **kw):
-        assert name == "add_extra_track"
-        return types.SimpleNamespace(
-            spawn=lambda **job: calls.append(job) or types.SimpleNamespace(object_id=f"fc-{len(calls)}"))
-
-    monkeypatch.setattr(api.modal, "Function", types.SimpleNamespace(from_name=from_name), raising=False)
+    method = types.SimpleNamespace(
+        spawn=lambda **job: calls.append(job) or types.SimpleNamespace(object_id=f"fc-{len(calls)}"))
+    monkeypatch.setattr(api, "_reconstructor", lambda: types.SimpleNamespace(add_extra_track=method))
     return calls
 
 
@@ -165,3 +158,84 @@ def test_no_add_while_the_lesson_is_still_being_made(api, spawns):  # noqa: F811
     with pytest.raises(HTTPException) as e:
         api.add_extra(JOB, 7, NO_REQUEST)
     assert e.value.status_code == 409 and spawns == []
+
+def test_summary_cards_omit_pose_data_and_show_real_durations(api):
+    _seed_lesson(api, CLIP, JOB)
+    _seed_extras(api, doc={"fps": 15, "extras": [
+        {"id": 2, "frame_count": 21, "thumb": EXTRAS_DOC["extras"][0]["thumb"]}]})
+    [card] = api.get_job_extras(JOB)["extras"]
+    assert card["seconds_on_screen"] == 1.4
+    assert set(card) == {"id", "thumb", "status", "seconds_on_screen"}
+
+
+def test_add_reservation_works_across_replicas_before_status_is_visible(api, spawns):
+    import time
+    _seed_lesson(api, CLIP, JOB)
+    _seed_extras(api)
+    api._handoff_dict["extra-dispatch:abc"] = {"at": time.time(), "nonce": "other"}
+    with pytest.raises(HTTPException) as e:
+        api.add_extra(JOB, 7, NO_REQUEST)
+    assert e.value.status_code == 409 and spawns == []
+    assert api._handoff_dict["extra-dispatch:abc"]["nonce"] == "other"
+
+
+def test_processing_uses_worker_clock_and_stale_tracks_can_be_retried(api, spawns):
+    import time
+    _seed_lesson(api, CLIP, JOB)
+    _seed_extras(api)
+    api._write_extras_add(CLIP, 7, {"state": "processing", "updated_at": time.time()})
+    with pytest.raises(HTTPException) as e:
+        api.add_extra(JOB, 9, NO_REQUEST)
+    assert e.value.status_code == 409 and spawns == []
+    api._write_extras_add(CLIP, 7, {"state": "processing", "updated_at": time.time() - 7200})
+    card = api.get_job_extras(JOB)["extras"][0]
+    assert card["status"] == "failed" and card["retryable"]
+    assert api.add_extra(JOB, 7, NO_REQUEST).status == "queued"
+    assert len(spawns) == 1
+
+
+def test_dispatch_error_unblocks_retry_and_removal_also_deletes_status(api, spawns, monkeypatch):
+    _seed_lesson(api, CLIP, JOB)
+    _seed_extras(api)
+
+    def fail():
+        raise RuntimeError("private details")
+
+    with monkeypatch.context() as m:
+        m.setattr(api, "_add_extra_track_fn", fail)
+        with pytest.raises(HTTPException) as e:
+            api.add_extra(JOB, 7, NO_REQUEST)
+        assert e.value.status_code == 503
+    card = api.get_job_extras(JOB)["extras"][0]
+    assert card["status"] == "failed" and "private details" not in str(card)
+    assert api.add_extra(JOB, 7, NO_REQUEST).status == "queued"
+    api.remove_lesson(CLIP, _removal(api), NO_REQUEST)
+    assert "/abc.extras-add.json" not in api.results_volume.files
+    assert api._cancelled == ["fc-1"]
+
+
+def test_adding_a_dancer_obeys_preview_quota_and_nonretryable_failure(api, spawns, monkeypatch):
+    _seed_lesson(api, CLIP, JOB)
+    _seed_extras(api)
+    monkeypatch.setenv("STEPWISE_PREVIEW", "1")
+    monkeypatch.setenv("STEPWISE_PREVIEW_DAILY_LIMIT", "1")
+    api._write_extras_add(CLIP, 9, {"state": "failed", "error": {
+        "code": "needs_reprocess", "retryable": False}})
+    with pytest.raises(HTTPException) as e:
+        api.add_extra(JOB, 9, NO_REQUEST)
+    assert e.value.status_code == 409 and spawns == []
+    assert not api.get_job_extras(JOB)["extras"][1]["retryable"]
+    api._preview_limit(charge=True)
+    with pytest.raises(HTTPException) as e:
+        api.add_extra(JOB, 7, NO_REQUEST)
+    assert e.value.status_code == 429 and spawns == []
+
+
+def test_refresh_after_external_add_resolves_new_version_even_with_cached_lesson(api, monkeypatch):
+    from test_retention import _marked_in_r2
+    heads = _marked_in_r2(api, monkeypatch, CLIP, JOB)
+    assert api.get_job_result(JOB).status_code == 302
+    assert len(heads) == 1
+    api._write_extras_add(CLIP, 7, {"state": "added", "updated_at": 1})
+    assert api.get_job_result(JOB).status_code == 302
+    assert len(heads) == 2

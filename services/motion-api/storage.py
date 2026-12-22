@@ -102,6 +102,7 @@ def client():
             endpoint_url=os.environ["R2_ENDPOINT_URL"],
             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+            aws_session_token=os.getenv("R2_SESSION_TOKEN") or None,
             # R2 ignores the region but botocore insists on one, and R2's
             # documented value is "auto". s3v4 is required: R2 rejects the
             # older signature versions outright.

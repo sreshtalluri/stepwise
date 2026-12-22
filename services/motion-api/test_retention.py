@@ -436,7 +436,7 @@ def test_reuploading_a_reencode_starts_no_gpu_job(api, tmp_path):
     reencoded = tmp_path / "reencoded.mp4"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(original),
                     "-c:v", "libx264", "-crf", "31", "-preset", "veryfast",
-                    "-an", str(reencoded)], check=True)
+                    "-c:a", "copy", str(reencoded)], check=True)
 
     class _Upload:
         def __init__(self, path):

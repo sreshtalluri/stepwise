@@ -51,6 +51,32 @@ def test_split_track_is_stitched_and_relabelled():
     assert all(set(d["track_ids"].tolist()) <= {2} for d in raw)
 
 
+def test_short_bridge_reconnects_two_long_fragments():
+    dets = {}
+    add(dets, 1, range(130), lambda f: body(120))
+    add(dets, 3, range(132, 189), lambda f: body(121))
+    add(dets, 7, range(191, 309), lambda f: body(122))
+    raw = clip(309, dets)
+    kept, decisions = clean_tracks(raw, FPS)
+    assert kept == [1]
+    assert len(decisions) == 2
+    assert all(set(d["track_ids"]) <= {1} for d in raw)
+
+
+def test_simultaneous_track_loss_prefers_same_position_and_scale():
+    # Both continuations can reach the first track. The right dancer
+    # comes back first and should keep the previous right-hand id.
+    dets = {}
+    add(dets, 1, range(200), lambda f: body(100))
+    add(dets, 2, range(200), lambda f: body(300, h=430))
+    add(dets, 3, range(201, 296), lambda f: body(319, h=440))
+    add(dets, 4, range(202, 296), lambda f: body(135, h=490))
+    raw = clip(296, dets)
+    kept, _ = clean_tracks(raw, FPS)
+    assert kept == [1, 2]
+    assert raw[-1]["track_ids"].tolist() == [2, 1]
+
+
 def test_duplicate_box_on_same_body_is_stitched():
     # RTMO's wide+tight double box: same keypoints, both ids alive, flipping.
     dets = {}

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from beat_detect import propose
+from beat_detect import BeatThis, Evidence, propose
 from beat_detect.propose import propose_grid
 
 SR = 22050
@@ -33,8 +33,8 @@ def fake_model(monkeypatch):
     def use(beats, downbeats, probs=None):
         if probs is None:
             probs = frames(downbeats, [np.ones(len(downbeats))] * 2) if len(downbeats) else np.zeros((2, 1))
-        monkeypatch.setattr(propose, "_track_beats",
-                            lambda y, sr, downbeat_ckpts=(): (np.asarray(beats, float), np.asarray(downbeats, float), probs))
+        monkeypatch.setattr(BeatThis, "detect",
+                            lambda self, y, sr: Evidence(np.asarray(beats, float), np.asarray(downbeats, float), probs))
     return use
 
 
@@ -130,9 +130,8 @@ def test_solo07_models_disagree_so_count_one_is_a_guess_and_the_label_is_next(tm
     """solo-07 speeds up (~125 -> 129 BPM) and Beat This! skips the beat at
     ~0.98 s; the skipped beat keeps its count. final0's downbeats sit half a
     bar off the owner's 1 (1.030 s), small0's on it. Averaged, final0 wins
-    (recorded probabilities), so count 1 is the known miss in
-    test_count_one_labels.py -- but it reads as a guess, and the first "try
-    another 1" is small0's pick, the label."""
+    with synthetic hats only. The first alternate is the labelled phase.
+    The separate labelled replay includes the actual bass evidence."""
     rec = RECORDED["solo-07"]
     beats = np.array(rec["beats"])
     _, _, idx, keep = propose._fit_grid(beats)
@@ -212,12 +211,10 @@ def test_genuinely_slow_song_with_four_beat_bars_is_not_doubled(tmp_path, fake_m
 
 def test_real_model_on_synthesized_solo02_shape(tmp_path):
     """The one test that runs Beat This! itself. Skipped unless torch,
-    beat-this and the cached checkpoints final0 (always, for beat tracking)
-    and the default downbeat_variant's are all present (CI caches them; the
-    Modal image bakes them in)."""
+    beat-this and the cached final0 and small0 checkpoints are all present
+    (CI caches them; the Modal image bakes them in)."""
     pytest.importorskip("beat_this")
-    required = {"final0", *propose._DOWNBEAT_VARIANTS[propose._DEFAULT_DOWNBEAT_VARIANT]}
-    for ckpt in required:
+    for ckpt in ("final0", "small0"):
         if not (Path.home() / f".cache/torch/hub/checkpoints/beat_this-{ckpt}.ckpt").exists():
             pytest.skip(f"{ckpt} checkpoint not cached")
     bpm, duration_s, beats = _solo02_shape()

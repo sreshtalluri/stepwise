@@ -195,16 +195,10 @@ clips:
     rights: untested
     notes: "Supplied by the builder 2026-09-18. 576x1024 @30fps. Downloaded 2026-09-18."
 
-  # ---- violators: must be REFUSED, not processed ----
+  # ---- selection and edit stress cases ----
 
-  # Renamed from `violator-duet` (2026-09-18 multi-dancer scope revision, see
-  # docs/GATE-REPORT.md and W8's report): a duet where two dancers do DIFFERENT
-  # parts is no longer a violation at all -- a learner just picks which dancer
-  # to learn from, per PersonResult now carrying a per-person animation ref.
-  # Kept the same empty-URL slot rather than adding a new one, since this was
-  # never sourced and the old "different roles" test case doesn't exist
-  # anymore. Since 2026-11-28 (tools/dancer_select.py) this one is not refused
-  # either: the id is kept because fixtures reference it.
+  # Placeholder for a sourced crowd selection fixture. Multiple dancers may
+  # perform different parts, with a learner selecting who to learn from.
   - id: violator-crowd
     url: ""
     title: ""
@@ -212,10 +206,10 @@ clips:
     tests: [multi-dancer, dancer-select]
     why: >
       More than 6 people moving in frame (a large class or group routine).
-      The pipeline must NOT refuse it: it reconstructs the 6 main dancers
-      (biggest, most present, moving, central) and lists the rest as extras
-      in {clip_id}.extras.json.gz and performance.json's dancer_selection.
-      Check the 6 are the front row, not whoever happens to be tracked longest.
+      The automatic 3D path is capped at 6 routine leads. The pipeline can
+      list other detected people as extras in {clip_id}.extras.json.gz and
+      performance.json's dancer_selection. Check whether the chosen dancers
+      match the intended routine. This empty URL awaits a rights-cleared clip.
     rights: untested
     notes: ""
 
@@ -235,12 +229,14 @@ clips:
     rights: untested
     notes: ""
 
+  # Track reconnection can join pieces split by edits. Identity continuity
+  # through hard cuts remains unreliable, so record observed behavior here.
   - id: violator-cuts
     url: ""
     title: ""
     duration_s: null
     tests: [shot-boundaries]
-    why: "Edited with hard cuts. The shot-boundary check must reject it with a clear reason."
+    why: "Edited with hard cuts. Characterize track reconnection and identity continuity across edits."
     rights: untested
     notes: ""
 

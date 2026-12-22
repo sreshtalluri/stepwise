@@ -1,11 +1,11 @@
 {
   // The Worker that serves apps/web. `npm run cf:deploy` builds and uploads it.
   //
-  // `main` and `assets.directory` both point into `.open-next/`, which is
-  // generated: it is the adapter's output, not source, and is gitignored.
+  // The entry serves byte ranges for the sample film and forwards the
+  // remaining routes to the generated OpenNext worker.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "stepwise",
-  "main": ".open-next/worker.js",
+  "main": "worker.mjs",
 
   // nodejs_compat is not optional. Next's server runtime reaches for node:
   // builtins (async_hooks above all, which React server components require),
@@ -23,7 +23,8 @@
 
   "assets": {
     "directory": ".open-next/assets",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    "run_worker_first": ["/sample/side-to-side.mp4"]
   },
 
   // Cloudflare's own request logs. Same argument as Sentry: a failure nobody

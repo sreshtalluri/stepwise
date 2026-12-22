@@ -33,6 +33,9 @@ class _FakeVolume:
     """Enough of modal.Volume for `_add_extra_track`/`_export_extra_track`:
     both only ever call `.reload()`/`.commit()`, never the mount."""
 
+    def read_file_into_fileobj(self, path, buf):
+        raise FileNotFoundError(path)
+
     def reload(self) -> None:
         pass
 
@@ -149,7 +152,7 @@ def test_export_stage_failure_is_a_retryable_export_error(volumes, monkeypatch):
         modal_app._export_extra_and_report(CLIP, JOB, 7)
     status = _status(volumes, 7)
     assert status["state"] == "failed"
-    assert status["error"] == {"code": "export_error", "message": "pymomentum fell over", "retryable": True}
+    assert status["error"] == {"code": "export_error", "retryable": True}
 
 
 def test_export_stage_removed_meanwhile_writes_no_status(volumes, monkeypatch):
@@ -157,8 +160,43 @@ def test_export_stage_removed_meanwhile_writes_no_status(volumes, monkeypatch):
 
     def taken_down(clip_id, job_id, track_id):
         raise retention.Removed()
+    swept = []
+    monkeypatch.setattr(retention, "stop_and_sweep", lambda *args: swept.append(args[2]))
     monkeypatch.setattr(modal_app, "_export_extra_track", taken_down)
 
     out = modal_app._export_extra_and_report(CLIP, JOB, 7)
     assert out == {"added": False, "reason": "removed"}
+    assert swept == [CLIP]
     assert not (volumes / f"{CLIP}.extras-add.json").exists()
+
+def test_gpu_failure_is_retryable_and_does_not_expose_exception(volumes, monkeypatch):
+    def boom(*args):
+        raise ValueError("private processing details")
+    monkeypatch.setattr(modal_app, "_add_extra_track", boom)
+    with pytest.raises(ValueError):
+        modal_app._recover_and_report(CLIP, JOB, 7, None, None)
+    status = _status(volumes, 7)
+    assert status["state"] == "failed"
+    assert status["error"] == {"code": "reconstruction_error", "retryable": True}
+
+
+@pytest.mark.parametrize("packed", [True, False])
+def test_recovered_mesh_keeps_owner_count_edits(volumes, packed):
+    import gzip
+    path = volumes / "stored.gz"
+    grid = {"count_one_s": 1.78, "count_one_source": "owner", "beat_times_s": [.01, .45]}
+    doc = {"proposed_counts": grid}
+    path.write_bytes(gzip.compress(json.dumps({"doc": doc} if packed else doc).encode()))
+    fresh = {"proposed_counts": {"count_one_s": .01}}
+    modal_app._preserve_lesson_counts(fresh, str(path))
+    assert fresh == doc
+
+
+def test_recovery_only_exposes_chosen_track_and_keeps_other_active_dancers(volumes, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent / "vendor/fast-sam-3d-body/tools"))
+    _write_npz(volumes, [5, 2], _det([5, 2, 3, 7]))
+    current = {"dancers": [{"id": 5}, {"id": 3}], "routines": [{"lead": 5, "members": [5, 3]}]}
+    with np.load(volumes / f"{CLIP}.npz", allow_pickle=True) as data:
+        doc = modal_app._visible_detections(current, data, 2, 15.)
+    assert {d["id"] for d in doc["dancers"]} == {2, 3, 5}
+    assert [g["lead"] for g in doc["routines"]] == [5, 3, 2]

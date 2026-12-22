@@ -223,7 +223,7 @@ export interface Grounding {
  */
 export interface ProposedCounts {
   /**
-   * Timeline seconds at which the proposal puts count 1. READ THE HONESTY NOTE: this is a heuristic guess at where the DANCER's eight starts (the first bar downbeat on Beat This!'s beats after the music starts, bar phase from its final0 and small0 downbeat probabilities), checked against the owner-labelled clips in evaluation/labels/count_one.json. It is the weakest number in this object and the one a learner will most often need to move; count_one_alternates carries the other candidates. A surface that renders it as a settled fact violates DESIGN.md §7h exactly as an overclaim about an occluded limb would.
+   * Nominal time of the proposed first count. An owner edit wins. When beat_times_s is present use the nearest local beat, including for a pickup.
    */
   count_one_s: number;
   /**
@@ -247,6 +247,17 @@ export interface ProposedCounts {
    */
   alternates: TempoAlternate[];
   /**
+   * Optional strictly increasing times of consecutive musical counts when tempo drifts. Starts on a detected beat, not necessarily count 1. An aware viewer interpolates these times. The nominal seconds_per_count and count_total remain compatible with uniform-grid viewers.
+   *
+   * @minItems 2
+   * @maxItems 4096
+   */
+  beat_times_s?: [number, number, ...number[]];
+  /**
+   * Strength of evidence separating alternating bars (1 vs 5). Zero means no preference. This is not a calibrated probability.
+   */
+  phrase_contrast?: number;
+  /**
    * OPTIONAL (absent on documents written before it existed). Other beats that could be count 1, on the same seconds_per_count, best guess first (the other beat model's pick when the two disagree, then by kick accent): what a "try another 1" control steps through. Which beat a dancer calls 1 is the weakest guess in this object: the music models disagree with each other about bar phase on 3 of 8 clips.
    *
    * @maxItems 3
@@ -257,7 +268,7 @@ export interface ProposedCounts {
     | [CountOneAlternate, CountOneAlternate]
     | [CountOneAlternate, CountOneAlternate, CountOneAlternate];
   /**
-   * OPTIONAL and additive, so no schema_version bump (README): absent on documents written before it existed, and a consumer detects it by presence. How sure the producer is WHICH beat is count 1 (the bar phase), kept separate from `confidence`, which only measures the grid and stays ~0.95 when count 1 is a whole beat off. Since 2026-11-28: the beat models' averaged downbeat probability on count_one_s's beat of the bar minus the runner-up beat's (documents before that used a kick-rule vote; same scale and same 0.5 line). Below 0.5, count 1 is a guess and a surface should say so and offer count_one_alternates. On the owner-labelled clips (evaluation/labels/count_one.json) the one miss scored 0.31, every hit >= 0.67.
+   * Evidence for the bar phase, distinct from grid quality and from phrase_contrast. Values below 0.5 need a visible invitation to check the count. A human-confirmed beat has count_one_source owner.
    */
   count_one_confidence?: number;
   /**

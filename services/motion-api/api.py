@@ -70,7 +70,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Optional
 
 import modal
-from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from starlette.concurrency import run_in_threadpool
@@ -80,6 +80,7 @@ import fingerprint
 import ingest
 import jobstore
 import milestones
+import media
 import motion_result
 import observability
 import owner
@@ -96,7 +97,7 @@ APP_NAME = "stepwise-motion"
 # Cloudflare refuses request bodies over 100 MB at the edge (Free/Pro plans)
 # with its own error page, so anything larger never reaches us. Same number
 # here, so a direct caller gets the same answer as the Worker path. PRD's real
-# limit is 60 s of video, not a byte count.
+# limit is three minutes of video, not a byte count.
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 JOINT_HIERARCHY = motion_result.JOINT_HIERARCHY
 DANCER_FALLBACK_COLORS = motion_result.DANCER_FALLBACK_COLORS
@@ -136,13 +137,16 @@ async def _prewarm_gpu(request: Request, call_next):
     """
     token = None
     if request.method == "POST" and (
-            request.url.path in ("/clips", "/clips/finalize")  # finalize: overlaps the R2 read
+            request.url.path in ("/clips", "/clips/finalize", "/clips/finalize/audio")  # finalize: overlaps the R2 read
             or (request.url.path == "/clips/link"
                 and ingest.invite_code_ok(request.headers.get("x-invite-code")))):
         try:
             client = getattr(request, "client", None)
-            await run_in_threadpool(ratelimit.check, ratelimit.client_ip(
-                request.headers, client and client.host))
+            if _preview():
+                await run_in_threadpool(_preview_limit, False)
+            else:
+                await run_in_threadpool(ratelimit.check, ratelimit.client_ip(
+                    request.headers, client and client.host))
             token = uuid.uuid4().hex
             call = await run_in_threadpool(_reconstructor().run_when_handed.spawn, token)
             request.state.gpu_token = token
@@ -238,15 +242,55 @@ def _cancel_inflight(job_id: str) -> None:
                 print(f"[removal] could not cancel {call_id} for {job_id}: {e}")
 
 
+def _preview() -> bool:
+    return os.getenv("MODAL_ENVIRONMENT") == "staging" or os.getenv("STEPWISE_PREVIEW") == "1"
+
+
+def _preview_access(request) -> tuple[int, str, str] | None:
+    """Any path which could allocate GPU time is gated before pre-warm."""
+    if request.method != "POST" or not (request.url.path.startswith("/clips")
+                                        or request.url.path.rstrip("/").endswith("/retry")
+                                        or "/extras/" in request.url.path):
+        return None
+    if not ingest.invite_code_ok(request.headers.get("x-invite-code")):
+        return 403, "invite_required", "Enter your invite code for 3D processing, or practise on this device."
+    if time.time() >= float(os.getenv("STEPWISE_PREVIEW_UNTIL") or 0):
+        return 503, "preview_ended", "Cloud testing has ended. You can still practise on this device."
+    return None
+
+
+def _preview_limit(charge: bool) -> None:
+    """No production database in staging. Use one atomic quota per UTC day."""
+    cap = max(0, min(100, int(os.getenv("STEPWISE_PREVIEW_DAILY_LIMIT") or 12)))
+    day = int(time.time() / 86400)
+    store = _handoff()
+    try:
+        if cap and not charge and not store.get(f"trial:{day}:{cap-1}"):
+            return
+        if charge:
+            for i in range(cap):
+                if store.put(f"trial:{day}:{i}", True, skip_if_exists=True):
+                    return
+    except Exception as e:
+        raise ratelimit.Limited("limits_unavailable", "Cloud practice is temporarily unavailable.", 60, 503) from e
+    raise ratelimit.Limited("daily_limit_reached", "Today's preview limit is reached. Practise on this device or try tomorrow.",
+                            int((day + 1) * 86400 - time.time()) + 1)
+
+
 @app.middleware("http")
 async def _only_through_the_worker(request: Request, call_next):
     # With STEPWISE_ORIGIN_KEY set, this origin answers only the Cloudflare
     # Worker (ratelimit.origin_key_ok). That is what makes the Worker's
     # forwarded client IP trustworthy, and so the per-IP limit real. /health
     # stays open: it is the smoke check and reports no secrets.
-    if request.url.path != "/health" and not ratelimit.origin_key_ok(request.headers):
-        from fastapi.responses import JSONResponse
+    from fastapi.responses import JSONResponse
+    if request.url.path != "/health" and (not ratelimit.origin_key_ok(request.headers)
+                                         or (_preview() and not os.getenv("STEPWISE_ORIGIN_KEY"))):
         return JSONResponse({"detail": "Not found."}, status_code=404)
+    if _preview() and (issue := _preview_access(request)):
+        status, code, message = issue
+        return JSONResponse({"detail": {"error": {"code": code, "message": message,
+                                                  "retryable": False}}}, status_code=status)
     return await call_next(request)
 
 # clip_id -> unix time we last recorded an access. Purely a write-throttle for
@@ -395,7 +439,10 @@ def _refuse_if_quarantined(fp: dict | None = None, source_key: str | None = None
 def _find_existing(fp: dict) -> dict | None:
     """The canonical lesson for this *content*, if there is a usable one."""
     for entry in retention.read_index(results_volume):
-        if fingerprint.same_clip(entry, fp) and _usable(entry):
+        if (fingerprint.same_clip(entry, fp)
+                and (entry.get("sha256") == fp.get("sha256")
+                     or entry.get("soundtrack") == fp.get("soundtrack"))
+                and _usable(entry)):
             return entry
     return None
 
@@ -420,7 +467,9 @@ def _limited(http: Request, charge_as: tuple[str, str] | None = None) -> None:
     shape, which both upload doors already render verbatim."""
     ip = ratelimit.client_ip(http.headers, http.client and http.client.host)
     try:
-        if charge_as:
+        if _preview():
+            _preview_limit(charge=charge_as is not None)
+        elif charge_as:
             ratelimit.charge(ip, *charge_as)
         else:
             ratelimit.check(ip)
@@ -516,34 +565,50 @@ def _store_and_dispatch(tmp_path: str, clip_id: str, fp: dict, http: Request,
     return DispatchResponse(clip_id=clip_id, job_id=job_id)
 
 
-@app.post("/clips", response_model=DispatchResponse)
-async def upload_clip(http: Request, file: UploadFile = File(...)) -> DispatchResponse:
-    # async only for the body read; everything after it (ffmpeg, Volume, R2,
-    # Postgres, Modal) is blocking and runs in the threadpool, so one upload
-    # being fingerprinted cannot freeze every poll on this container.
-    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
-        total = 0
+async def _save_file(file: UploadFile, path: str, limit: int) -> int:
+    total = 0
+    with open(path, "wb") as tmp:
         while chunk := await file.read(1024 * 1024):
             total += len(chunk)
-            if total > MAX_UPLOAD_BYTES:
-                os.unlink(tmp.name)
-                raise HTTPException(413, "Clip is too large.")  # apps/web maps any 413 to its own copy
+            if total > limit:
+                raise HTTPException(413, "File is too large.")
             tmp.write(chunk)
-        tmp_path = tmp.name
-    return await run_in_threadpool(_ingest_upload, tmp_path, http)
+    return total
+
+
+@app.post("/clips", response_model=DispatchResponse)
+async def upload_clip(http: Request, file: UploadFile = File(...),
+                      audio: Annotated[UploadFile | None, File()] = None,
+                      audio_offset_s: Annotated[float, Form()] = 0) -> DispatchResponse:
+    # A request-scoped directory also cleans up a cancelled or incomplete upload.
+    with tempfile.TemporaryDirectory(prefix="stepwise-") as directory:
+        path = os.path.join(directory, "clip.mp4")
+        size = await _save_file(file, path, MAX_UPLOAD_BYTES)
+        song = None
+        if audio is not None:
+            song = os.path.join(directory, "song")
+            await _save_file(audio, song, min(media.MAX_AUDIO_BYTES, MAX_UPLOAD_BYTES - size))
+        return await run_in_threadpool(_ingest_upload, path, http, song=song, offset=audio_offset_s)
+
+
+def _prepare_video(path: str, song: str | None = None, offset: float = 0) -> dict:
+    # An exact quarantine match must be refused even before remuxing the file.
+    _refuse_if_quarantined(fp={"sha256": fingerprint.sha256_file(path)})
+    try:
+        key = media.prepare(path, song, offset)
+    except media.InvalidMedia as e:
+        raise _refuse(ingest.FetchRefused(e.code, e.message, e.retryable)) from None
+    fp = fingerprint.fingerprint(path)
+    if key:
+        fp["soundtrack"] = key
+    _refuse_unreadable_or_long(fp, media.MAX_SECONDS)
+    return fp
 
 
 def _ingest_upload(tmp_path: str, http: Request, clip_id: str | None = None,
-                   max_seconds: float | None = None, charged: bool = False) -> DispatchResponse:
+                   charged: bool = False, song: str | None = None, offset: float = 0) -> DispatchResponse:
     try:
-        fp = fingerprint.fingerprint(tmp_path)
-        if max_seconds is not None:
-            _refuse_unreadable_or_long(fp, max_seconds)
-        if not fp["frames"]:
-            # Degraded, but not silently: without ffmpeg only byte-identical
-            # re-uploads dedupe. Never a wrong match, just fewer matches.
-            print("[dedupe] no perceptual fingerprint (ffmpeg unavailable or "
-                  "decode failed) -- exact-sha256 matching only for this upload")
+        fp = _prepare_video(tmp_path, song, offset)
         _refuse_if_quarantined(fp=fp)
         existing = _find_existing(fp)
         if existing:
@@ -596,7 +661,7 @@ def _refuse_unreadable_or_long(fp: dict, max_seconds: float) -> None:
     if seconds is None and fingerprint.probe_available():
         raise _refuse(ingest.FetchRefused(
             "not_a_video", "That file is not a video we can read. Try exporting it again as an MP4.", False))
-    if seconds is not None and seconds > max_seconds + 0.5:
+    if seconds is not None and seconds > max_seconds + 0.1:
         raise _refuse(ingest.FetchRefused(
             "clip_too_long", f"That video is {int(seconds)} seconds. Up to {int(max_seconds)} works -- "
             "trim it to the part you want to learn and upload that.", False))
@@ -628,7 +693,20 @@ def start_direct_upload(request: DirectUploadRequest, http: Request) -> DirectUp
 
 @app.post("/clips/finalize", response_model=DispatchResponse)
 def finalize_direct_upload(request: FinalizeRequest, http: Request) -> DispatchResponse:
-    clip_id = request.clip_id
+    return _finalize(request.clip_id, http)
+
+
+@app.post("/clips/finalize/audio", response_model=DispatchResponse)
+async def finalize_with_audio(http: Request, clip_id: Annotated[str, Form()],
+                              audio: Annotated[UploadFile, File()],
+                              audio_offset_s: Annotated[float, Form()] = 0) -> DispatchResponse:
+    with tempfile.TemporaryDirectory(prefix="stepwise-") as directory:
+        song = os.path.join(directory, "song")
+        await _save_file(audio, song, media.MAX_AUDIO_BYTES)
+        return await run_in_threadpool(_finalize, clip_id, http, song, audio_offset_s)
+
+
+def _finalize(clip_id: str, http: Request, song: str | None = None, offset: float = 0) -> DispatchResponse:
     if not storage.enabled() or len(clip_id) != 32 or not set(clip_id) <= _HEX32:
         raise HTTPException(404, "That upload is not there. Send the clip again.")
     key = storage.incoming_key(clip_id)
@@ -649,7 +727,7 @@ def finalize_direct_upload(request: FinalizeRequest, http: Request) -> DispatchR
         raise
     finally:
         storage.delete(key)  # taken in or refused, it is not kept here
-    return _ingest_upload(tmp_path, http, clip_id=clip_id, max_seconds=ingest.MAX_CLIP_SECONDS, charged=True)
+    return _ingest_upload(tmp_path, http, clip_id=clip_id, charged=True, song=song, offset=offset)
 
 
 # ---------------------------------------------------------------------------
@@ -746,20 +824,7 @@ def ingest_clip_link(request: LinkRequest, http: Request,
         except ingest.FetchRefused as e:
             raise _refuse(e) from None
 
-        fp = fingerprint.fingerprint(tmp_path)
-
-        # The metadata gate already refused anything yt-dlp said was over 60 s.
-        # This catches the case where it would not say: ffprobe now knows, and
-        # dispatching here would hand back a lesson for a silently trimmed
-        # dance. Same 0.5 s tolerance the upload screen uses.
-        measured = fp.get("duration_s")
-        if measured is not None and measured > ingest.MAX_CLIP_SECONDS + 0.5:
-            raise _refuse(ingest.FetchRefused(
-                "clip_too_long",
-                f"That video is {int(measured)} seconds. Up to 60 works -- "
-                "trim it to the part you want to learn and upload that.",
-                False))
-
+        fp = _prepare_video(tmp_path)
         _refuse_if_quarantined(fp=fp)
         # Layer 2: the same dance, reached by a different route -- someone
         # uploaded this file yesterday, or pasted a re-upload of it under a
@@ -1271,6 +1336,10 @@ def get_job_result(job_id: str, tasks: BackgroundTasks = None):
         else:
             tasks.add_task(_touch, clip_id)
 
+    # A worker on another replica may just have published a recovered
+    # dancer. Keep the cheap warm path for lessons without any additions.
+    if (job_id, clip_id) in _R2_VALIDATED and _read_extras_add(clip_id):
+        _R2_VALIDATED.pop((job_id, clip_id), None)
     url = _validated_r2_url(job_id, clip_id)
     if url is not None:
         touch()
@@ -1405,7 +1474,14 @@ def _extras_add_path(clip_id: str) -> str:
 
 
 def _read_extras_add(clip_id: str) -> dict:
-    return _volume_read_json(results_volume, _extras_add_path(clip_id)) or {}
+    entries = _volume_read_json(results_volume, _extras_add_path(clip_id)) or {}
+    # A terminated container cannot publish a final state. Allow time for
+    # the full reconstruction and export timeouts before offering a retry.
+    for entry in entries.values():
+        updated = entry.get("updated_at") or entry.get("requested_at")
+        if entry["state"] in {"queued", "processing"} and updated and time.time() - updated > 100 * 60:
+            entry.update(state="failed", error={"code": "timeout", "retryable": True})
+    return entries
 
 
 def _write_extras_add(clip_id: str, track_id: int, entry: dict) -> None:
@@ -1415,9 +1491,24 @@ def _write_extras_add(clip_id: str, track_id: int, entry: dict) -> None:
 
 
 def _add_extra_track_fn():
-    """modal_app.add_extra_track, looked up per-call like `_reconstructor()`
-    so a redeploy is picked up without restarting this service."""
-    return modal.Function.from_name(APP_NAME, "add_extra_track")
+    # The same class enforces the same concurrency ceiling on both paths.
+    return _reconstructor().add_extra_track
+
+
+def _extra_card(e: dict, entry: dict, fps: float) -> dict:
+    count = e.get("frame_count", len(e.get("frames", [])))  # older sidecars
+    card = {"id": e["id"], "thumb": e["thumb"],
+            "seconds_on_screen": round(count / fps, 1) if fps else None,
+            "status": entry.get("state", "available")}
+    if card["status"] == "failed":
+        error = entry.get("error") or {}
+        # Keep stack traces and internal worker messages private.
+        card["retryable"] = error.get("retryable", True)
+        card["message"] = {
+            "needs_reprocess": "The working files have expired. Import the clip again to add this dancer.",
+            "not_found": "There wasn’t a clear enough view of this person.",
+        }.get(error.get("code"), "Couldn’t add this dancer. Your lesson is still available.")
+    return card
 
 
 @app.get("/jobs/{job_id}/extras")
@@ -1439,12 +1530,7 @@ def get_job_extras(job_id: str) -> dict:
     doc = _volume_read_gzip_json(results_volume, f"/{clip_id}.extras.json.gz") or {}
     added = _read_extras_add(clip_id)
     fps = doc.get("fps") or 0.0
-    extras = [{
-        "id": e["id"],
-        "thumb": e["thumb"],
-        "seconds_on_screen": round(len(e["frames"]) / fps, 1) if fps else None,
-        "status": added.get(str(e["id"]), {}).get("state", "available"),
-    } for e in doc.get("extras", [])]
+    extras = [_extra_card(e, added.get(str(e["id"]), {}), fps) for e in doc.get("extras", [])]
     return {"extras": extras}
 
 
@@ -1472,10 +1558,36 @@ def add_extra(job_id: str, track_id: int, http: Request) -> AddExtraResponse:
     if not any(e["id"] == track_id for e in extras_doc.get("extras", [])):
         raise HTTPException(404, "No such extra for this lesson.")
 
+    # Concurrent POSTs can land on different replicas. Serialize only the
+    # read-reserve-spawn transaction. The sidecar owns the longer GPU phase.
+    store = _handoff()
+    key = f"extra-dispatch:{clip_id}"
+    token = {"at": time.time(), "nonce": uuid.uuid4().hex}
+    prior = store.get(key)
+    if prior and token["at"] - prior["at"] > 180:
+        store.pop(key, None)  # API instance died mid-request
+    if not store.put(key, token, skip_if_exists=True):
+        raise _adding()
+    try:
+        return _queue_extra(job_id, clip_id, track_id, http)
+    finally:
+        if store.get(key) == token:
+            store.pop(key, None)
+
+
+def _adding():
+    return HTTPException(409, detail={"error": {"code": "extra_in_progress", "retryable": True,
+                        "message": "Someone is already being added. Try again when they appear."}})
+
+
+def _queue_extra(job_id: str, clip_id: str, track_id: int, http: Request) -> AddExtraResponse:
+    _refuse_if_removed(clip_id)
     adds = _read_extras_add(clip_id)
     existing = adds.get(str(track_id))
     if existing and existing["state"] in ("queued", "processing", "added"):
         return AddExtraResponse(id=track_id, status=existing["state"])
+    if existing and (existing.get("error") or {}).get("retryable") is False:
+        raise HTTPException(409, "This dancer can no longer be added.")
     # One writer per lesson: add_extra_track rewrites the clip's npz and the
     # export rebuilds the whole MotionResult from it, so a second add running
     # alongside (or the lesson's own export) would drop the other's person.
@@ -1483,17 +1595,24 @@ def add_extra(job_id: str, track_id: int, http: Request) -> AddExtraResponse:
     if not status or status.get("state") != "succeeded":
         raise HTTPException(409, detail={"error": {"code": "lesson_not_ready", "retryable": True,
                                                    "message": "This lesson is still being made. Try again when it's ready."}})
-    stale = time.time() - 30 * 60  # a crashed add must not block the lesson forever
-    if any(v["state"] in ("queued", "processing") and (v.get("requested_at") or 0) > stale
-           for v in adds.values()):
-        raise HTTPException(409, detail={"error": {"code": "extra_in_progress", "retryable": True,
-                                                   "message": "Someone is already being added. Try again when they appear."}})
+    if any(v["state"] in ("queued", "processing") for v in adds.values()):
+        raise _adding()
 
     _limited(http, charge_as=(f"{job_id}:extra:{track_id}", clip_id))
     _write_extras_add(clip_id, track_id,
                       {"state": "queued", "requested_at": time.time(), "error": None})
-    call = _add_extra_track_fn().spawn(clip_id=clip_id, job_id=job_id, track_id=track_id)
-    print(f"[extras] {clip_id} track {track_id}: queued as {getattr(call, 'object_id', None)}")
+    try:
+        call = _add_extra_track_fn().spawn(clip_id=clip_id, job_id=job_id, track_id=track_id)
+    except Exception as exc:
+        _refuse_if_removed(clip_id)
+        _write_extras_add(clip_id, track_id, {"state": "failed", "updated_at": time.time(),
+                          "error": {"code": "dispatch_failed", "retryable": True}})
+        raise HTTPException(503, "Couldn’t start processing. Try again.") from exc
+    _record_calls(job_id, getattr(call, "object_id", None))
+    if retention.is_removed(results_volume, clip_id):
+        _cancel_inflight(job_id)
+        retention.remove_if_present(results_volume, _extras_add_path(clip_id))
+        raise HTTPException(410, "This lesson has been removed.")
     return AddExtraResponse(id=track_id, status="queued")
 
 
@@ -2157,6 +2276,7 @@ def health() -> dict:
     """
     return {
         "ok": True,
+        **({"preview": True, "preview_until": int(os.getenv("STEPWISE_PREVIEW_UNTIL") or 0)} if _preview() else {}),
         "assets": "r2" if storage.enabled() else "volume-proxy",
         "assets_missing_env": storage.missing_env(),
         "assets_url_mode": "custom-domain" if os.environ.get("R2_PUBLIC_BASE_URL") else "presigned",

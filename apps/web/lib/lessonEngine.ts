@@ -146,14 +146,14 @@ export const eightOf = (eights: readonly Eight[], loop: LoopSpan | null) => eigh
 // ------------------------------------------------------------------ speed
 
 /**
- * Speed, YouTube-style: four one-tap presets, and fine steps of 0.05× from 0.25× to
- * 1.25× in between. Every speed the page can play is on that grid — Build up's
+ * Speed, YouTube-style: one-tap presets, and fine steps of 0.05× from 0.25× to
+ * 2× in between. Every speed the page can play is on that grid — Build up's
  * steps (0.5, 0.6 … 1) and the phone's hold-for-half-speed included — so the value
  * shown is always exact.
  */
-export const SPEED_PRESETS = [0.25, 0.5, 0.75, 1] as const;
+export const SPEED_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 export const SPEED_MIN = 0.25;
-export const SPEED_MAX = 1.25;
+export const SPEED_MAX = 2;
 export const SPEED_STEP = 0.05;
 /** Snapped to the 0.05 grid and held in range; not a number is 1×. */
 export const clampSpeed = (s: number) =>

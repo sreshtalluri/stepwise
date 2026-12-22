@@ -132,8 +132,7 @@ def _iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def associate_tracks(tracked_boxes, boxes, keypoints, kpt_scores, num_kpts, track_ids=None, iou_thr=0.1):
-    """Re-attach this frame's keypoints to ByteTrack's (box-only) output by
-    nearest IoU. Pure numpy, split out for unit testing.
+    """Map ByteTrack boxes back to the current frame's poses, one to one.
 
     track_ids, if given, is (len(tracked_boxes),) and is filtered/returned
     alongside boxes/keypoints -- multiple dancers are in scope (docs/PRD.md
@@ -147,6 +146,18 @@ def associate_tracks(tracked_boxes, boxes, keypoints, kpt_scores, num_kpts, trac
     iou = _iou_matrix(tracked_boxes, boxes)
     best = iou.argmax(axis=1)
     matched = iou[np.arange(len(tracked_boxes)), best] > iou_thr
+    # Independent nearest neighbours can give both dancers the same
+    # skeleton during a crossing. Leave the common case on the fast path.
+    if len(np.unique(best[matched])) < matched.sum():
+        from scipy.optimize import linear_sum_assignment
+
+        # Overlaps below the acceptance floor should never influence a
+        # valid match. Unmatched tracks are absent in this frame.
+        weights = np.where(iou > iou_thr, iou, 0)
+        rows, cols = linear_sum_assignment(weights, maximize=True)
+        best[rows] = cols
+        matched[:] = False
+        matched[rows] = weights[rows, cols] > 0
 
     out_boxes = tracked_boxes[matched]
     out_keypoints = np.concatenate(
@@ -159,11 +170,7 @@ def associate_tracks(tracked_boxes, boxes, keypoints, kpt_scores, num_kpts, trac
 class RTMODetector:
     """RTMO + ByteTrack. ByteTrack only tracks boxes, so each frame's tracked
     boxes (Kalman-fused, not identical to the raw detection) are re-associated
-    back to this frame's raw keypoints by IoU -- a matched track's box is
-    close enough to its detection's box for that association to be unambiguous
-    in practice (ponytail: greedy nearest-IoU, not a full assignment solver --
-    fine at the person counts this product ever sees; revisit if false matches
-    show up with several overlapping people).
+    back to this frame's raw keypoints using a one-to-one assignment by IoU.
     """
 
     def __init__(

@@ -1,3 +1,5 @@
+import { frameSource } from "./video";
+
 /**
  * "My lessons": the lessons this browser has opened, kept in localStorage.
  *
@@ -21,6 +23,7 @@ export interface SavedLesson {
   title: string;
   durationS: number;
   dancers: number;
+  pending?: boolean;
   /** ms since epoch */
   lastOpened: number;
   /** data:image/jpeg URL, absent when the frame could not be read (e.g. CORS-tainted). */
@@ -87,14 +90,36 @@ export function listMyLessons(): SavedLesson[] {
   return typeof window === "undefined" ? [] : read();
 }
 
+// During navigation out of a removed lesson a final pause event may fire.
+// Suppress its autosave until someone intentionally opens this id again.
+const forgotten = new Set<string>();
+export const wasForgotten = (id: string) => forgotten.has(id);
+
 export function recordOpened(entry: Omit<SavedLesson, "lastOpened">): void {
   if (typeof window === "undefined") return;
-  write(upsert(read(), entry, Date.now()));
+  forgotten.delete(entry.id);
+  const list = read();
+  // Reusing a ready job should keep its title and picture while loading.
+  if (entry.pending && list.some(l => l.id === entry.id && !l.pending)) return;
+  write(upsert(list, entry, Date.now()));
 }
 
 export function forgetLesson(id: string): void {
   if (typeof window === "undefined") return;
+  forgotten.add(id);
   write(without(read(), id));
+  try {
+    const storage = window.localStorage;
+    for (const prefix of [
+      "lesson-dancer.v1.", "lesson-everyone.v1.", "lesson-structure.v1.", "device-timing.v1.",
+      "lesson-full-speed.v1.", "lesson-full-speed.v2.", "lesson-loop-length.v1.", "reveal.",
+    ]) storage.removeItem("stepwise." + prefix + id);
+    const base = "stepwise.practice.v1." + id + ".";
+    for (let i = storage.length - 1; i >= 0; i--) {
+      const k = storage.key(i);
+      if (k?.startsWith(base) && /^(beat|[0-9]+)$/.test(k.slice(base.length))) storage.removeItem(k);
+    }
+  } catch { /* private browsing */ }
 }
 
 export function hasThumb(id: string): boolean {
@@ -142,5 +167,5 @@ export function captureThumb(id: string, videoUrl: string): void {
     },
     { once: true },
   );
-  video.src = videoUrl;
+  video.src = frameSource(videoUrl);
 }

@@ -1,0 +1,17 @@
+{
+  "rules": [
+    {
+      "allowed": {
+        "origins": [
+          "https://stepwise-studio.sreshta-talluri.workers.dev",
+          "http://localhost:3036",
+          "http://127.0.0.1:3036"
+        ],
+        "methods": ["GET", "HEAD", "PUT"],
+        "headers": ["Content-Type", "Range", "If-None-Match", "If-Range"]
+      },
+      "exposeHeaders": ["Content-Length", "Content-Range", "ETag", "Accept-Ranges"],
+      "maxAgeSeconds": 3600
+    }
+  ]
+}

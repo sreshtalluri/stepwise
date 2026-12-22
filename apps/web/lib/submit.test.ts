@@ -55,3 +55,17 @@ test("over the service's max, a 429, or a failed PUT never reach finalize", asyn
     { error: copy.errors.uploadFailed, kind: "unreachable" });
   assert.equal(broken.asked.length, 1);
 });
+
+test("a second song is sent to Stepwise at finalize, never to the signed video URL", async () => {
+  const { f, asked } = service({
+    "/api/clips/direct": () => json({ clip_id: "c", upload_url: "https://r2.example/put", max_bytes: 100 }),
+    "/api/clips/finalize/audio": () => json({ job_id: "job_c" }),
+  });
+  const audio = new File(["audio"], "song.m4a", { type: "audio/mp4" });
+  await sendDirect(big, async (body) => { assert.equal(body, big); return new Response(); }, f,
+    { audio, audioOffsetS: -2.4, invite: "test" });
+  const body = asked[1].body as FormData;
+  assert.equal(body.get("audio"), audio);
+  assert.equal(body.get("clip_id"), "c");
+  assert.equal(body.get("audio_offset_s"), "-2.4");
+});

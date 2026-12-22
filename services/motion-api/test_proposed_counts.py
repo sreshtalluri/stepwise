@@ -71,16 +71,21 @@ def test_count_total_is_sized_against_the_sample_timeline_not_the_container():
 
 
 @pytest.mark.skipif(not _CONTRACT_PY.exists(), reason="motion-contract python package not present")
-def test_the_contract_validator_agrees_with_the_number_this_service_writes():
+@pytest.mark.parametrize("n,grid", [
+    (89, _grid(count_one_s=0.21, seconds_per_count=60.0 / 196.0, bpm=196.0)),
+    (31, _grid(count_one_s=0., seconds_per_count=.4, bpm=150.)),
+])
+def test_the_contract_validator_agrees_with_the_number_this_service_writes(n, grid):
     sys.path.insert(0, str(_CONTRACT_PY))
     from motion_contract.validate import _check_invariants
 
     # Deliberately awkward numbers: an anchor that is not on a sample boundary
     # and a tempo that does not divide the clip evenly is where two independent
     # floor() implementations drift apart if they ever will.
-    times = _timeline(n=89, fps=15)
-    grid = _grid(count_one_s=0.21, seconds_per_count=60.0 / 196.0, bpm=196.0)
+    times = _timeline(n=n, fps=15)
     out = _proposed_counts(grid, times)
+    if n == 31:
+        assert out["count_total"] == 6  # 0, 0.4, ..., 2.0
 
     doc = {"sample_times_s": times, "joint_hierarchy": {"joints": []}, "persons": [],
            "grounding": {"status": "none", "floor_plane": None}, "proposed_counts": out}

@@ -8,7 +8,7 @@ const opts = upload.link.placeholders;
 const chars = (s: string) => s.length * 8;
 
 test("the paste placeholder is the full line when it fits, shorter as the field narrows", () => {
-  assert.equal(opts[0], "Paste a TikTok or YouTube link");
+  assert.equal(opts[0], "Paste a TikTok, YouTube or Instagram Reel link");
   assert.equal(fitText(opts, 1000, chars), opts[0]);
   assert.equal(fitText(opts, chars(opts[0]), chars), opts[0]);
   assert.equal(fitText(opts, chars(opts[0]) - 1, chars), opts[1]);

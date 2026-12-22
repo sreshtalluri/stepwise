@@ -21,28 +21,14 @@ Two things the processing screen uses to make the wait useful:
 
    where each `frame` is null (the dancer was not detected in that sample) or a
    list of 17 COCO keypoints, each [x, y] or null when the detector's own score
-   for it was below MIN_SCORE. Only confidently-tracked dancers are kept, the
-   same set pass 2 reconstructs, so a one-frame false detection never gets a
-   skeleton. ~60 KB per dancer for a 60 s clip.
+   for it was below MIN_SCORE. Only active dancers are kept. Optional routines group
+   dancers by trajectory, with a lead and a list of member ids. The lead
+   might have a 3D mesh. Each member has their own actual 2D points.
 
-3. `build_extras(...)`: `{clip_id}.extras.json.gz`, everyone pass 1 kept as a
-   real body who is NOT a main dancer (tools/dancer_select.py: a crowd, a
-   passer-by, the opponent waiting his turn). Pipeline-internal, read by
-   nothing yet: it is what a later "show more people" needs to reconstruct one
-   extra without detecting again -- the npz that holds every detection is
-   deleted after export. Every frame, in pixels, exactly as pass 2 gets them:
-
-       {"fps": 15.0, "width": 720, "height": 1280,
-        "extras": [{"id": 345, "frames": [i, ...], "boxes": [[x1, y1, x2, y2], ...],
-                    "keypoints": [[[x, y, score], ... 17], ...],
-                    "thumb": {"time": t, "box": [x1, y1, x2, y2]}}]}
-
-   `thumb` is the frame where the extra's box is biggest, box in [0, 1], for
-   a picker tile. Removal deletes the file with the rest of the lesson
-   (retention.clip_artifact_paths).
-
-Plain python, no numpy, so both api.py and the GPU worker import it and it is
-unit-testable anywhere.
+3. `build_extras(...)`: one timestamp, normalized thumbnail box and frame
+   count per rejected track. Nothing here is published as a dancer or used
+   for reconstruction. The private working file contains the detections
+   needed to recover a person, if the learner explicitly asks for one.
 """
 from __future__ import annotations
 
@@ -59,11 +45,14 @@ def counts_milestone(grid: dict | None) -> dict | None:
         "count_one_s": round(float(grid["count_one_s"]), 4),
         "seconds_per_count": round(float(grid["seconds_per_count"]), 5),
         "confidence": round(float(grid.get("confidence") or 0.0), 3),
+        **{k: grid[k] for k in ("count_one_confidence", "phrase_contrast") if grid.get(k) is not None},
+        **({"beat_times_s": grid["beat_times_s"]} if grid.get("beat_times_s") else {}),
     }
 
 
 def build_detections(sample_times_s, raw_detections, confident_track_ids,
-                     frame_width: int, frame_height: int, target_fps: float = TARGET_FPS) -> dict:
+                     frame_width: int, frame_height: int, target_fps: float = TARGET_FPS,
+                     *, routines: list[dict] | None = None) -> dict:
     times = [float(t) for t in sample_times_s]
     src_fps = (len(times) - 1) / max(1e-6, times[-1] - times[0]) if len(times) > 1 else target_fps
     step = max(1, round(src_fps / target_fps))
@@ -89,6 +78,7 @@ def build_detections(sample_times_s, raw_detections, confident_track_ids,
         "height": frame_height,
         "times": [round(times[i], 3) for i in idx],
         "dancers": [{"id": tid, "points": dancers[tid]} for tid in ids],
+        **({"routines": routines} if routines is not None else {}),
     }
 
 
@@ -97,23 +87,21 @@ def build_extras(sample_times_s, raw_detections, extra_track_ids,
     times = [float(t) for t in sample_times_s]
     fps = (len(times) - 1) / max(1e-6, times[-1] - times[0]) if len(times) > 1 else 0.0
     w, h = max(1, frame_width), max(1, frame_height)
-    extras = {int(t): {"id": int(t), "frames": [], "boxes": [], "keypoints": []} for t in extra_track_ids}
+    extras = {int(t): {"id": int(t), "frame_count": 0} for t in extra_track_ids}
+    best = {}
     for i, det in enumerate(raw_detections):
-        for n, tid in enumerate(list(det["track_ids"])):
-            e = extras.get(int(tid))
-            if e is None:
+        for tid, box in zip(det["track_ids"], det["boxes"]):
+            person = extras.get(int(tid))
+            if person is None:
                 continue
-            e["frames"].append(i)
-            e["boxes"].append([round(float(v), 1) for v in det["boxes"][n]])
-            e["keypoints"].append([[round(float(p[0]), 1), round(float(p[1]), 1), round(float(p[2]), 2)]
-                                   for p in det["keypoints"][n]])
-    out = []
-    for e in extras.values():
-        if not e["frames"]:
-            continue
-        x1, y1, x2, y2 = max(e["boxes"], key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
-        i = e["frames"][e["boxes"].index([x1, y1, x2, y2])]
-        e["thumb"] = {"time": round(times[i], 3),
-                      "box": [round(x1 / w, 3), round(y1 / h, 3), round(x2 / w, 3), round(y2 / h, 3)]}
-        out.append(e)
-    return {"fps": round(fps, 3), "width": frame_width, "height": frame_height, "extras": out}
+            x, y, r, b = (max(0., min(1., float(v) / d)) for v, d in zip(box, (w, h, w, h)))
+            if r <= x or b <= y:
+                continue
+            person["frame_count"] += 1
+            area = (r - x) * (b - y)
+            if area > best.get(int(tid), 0):
+                best[int(tid)] = area
+                person["thumb"] = {"time": round(times[i], 3),
+                                   "box": [round(v, 4) for v in (x, y, r, b)]}
+    out = sorted((e for e in extras.values() if "thumb" in e), key=lambda e: -e["frame_count"])
+    return {"fps": round(fps, 3), "extras": out}

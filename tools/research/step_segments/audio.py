@@ -32,7 +32,8 @@ def analyse(video: str) -> dict:
         y, _ = librosa.load(wav, sr=SR, mono=True)
     finally:
         os.unlink(wav)
-    beats, downbeats = propose._track_beats(y, SR)
+    evidence = propose.get_detector().detect(y, SR)
+    beats, downbeats = evidence.beats, evidence.downbeats
     # percussive part only: hits, claps, snares and hats, not held notes
     _, perc = librosa.effects.hpss(y)
     env = librosa.onset.onset_strength(y=perc, sr=SR, hop_length=HOP)

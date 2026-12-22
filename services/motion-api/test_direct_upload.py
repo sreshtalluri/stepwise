@@ -72,7 +72,7 @@ def test_a_direct_upload_becomes_a_job_under_the_clip_id_it_was_given(api, r2, t
 
 
 @pytest.mark.parametrize("make, code", [
-    (lambda tmp_path: _clip(tmp_path, 62), "clip_too_long"),
+    (lambda tmp_path: _clip(tmp_path, 182), "clip_too_long"),
     (lambda tmp_path: b"this is not a video", "not_a_video"),
 ])
 def test_ffprobe_refuses_before_any_gpu_and_the_upload_is_not_kept(api, r2, tmp_path, make, code):  # noqa: F811

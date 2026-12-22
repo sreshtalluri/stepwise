@@ -2,92 +2,81 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { LESSONS } from "../../lib/lessons";
+import { ArrowUpRight, Clapperboard, Clock3, Play, X } from "lucide-react";
+import { LESSONS, SAMPLE_ID } from "../../lib/lessons";
 import { myLessons as copy } from "../../lib/copy";
 import { forgetLesson, listMyLessons, type SavedLesson } from "../../lib/myLessons";
-import { SiteNav, StateBlock } from "../../components/StateScreen";
+import { SiteNav } from "../../components/StateScreen";
 import s from "./lessons.module.css";
 
-/**
- * "My lessons": what this browser has opened (lib/myLessons.ts). No accounts,
- * so nothing to sync and nothing to claim beyond "this device". The generated
- * contract fixtures stay reachable underneath, labelled as examples.
- */
 export default function MyLessonsPage() {
-  // null until mounted: the server has no localStorage, and rendering the empty
-  // state first would flash "no lessons" at someone who has some.
   const [list, setList] = useState<SavedLesson[] | null>(null);
-  useEffect(() => setList(listMyLessons()), []);
-
+  const [remove, setRemove] = useState("");
+  useEffect(() => {
+    const read = () => setList(listMyLessons());
+    read();
+    window.addEventListener("storage", read);
+    window.addEventListener("pageshow", read);
+    return () => {
+      window.removeEventListener("storage", read);
+      window.removeEventListener("pageshow", read);
+    };
+  }, []);
   const fmtDate = (ms: number) =>
     new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-
-  return (
-    <>
-    <div className="fd"><SiteNav to="add" /></div>
-    <main className="wrap app-screen">
-      <h1 className="app-title">{copy.title}</h1>
-      <p className="muted">{copy.subtitle}</p>
-
-      {list?.length === 0 && (
-        <div style={{ padding: "32px 0 16px" }}>
-          <StateBlock pose="ready" dots heading="h2" title={copy.emptyTitle} body={copy.emptyBody}
-            action={{ label: copy.emptyLink, href: "/upload" }} />
+  return <>
+    <div className="fd"><SiteNav to="add"/></div>
+    <main className={"wrap app-screen " + s.page}>
+      <h1>{copy.title}</h1>
+      <p>{copy.subtitle}</p>
+      {list === null && <p role="status">Opening your lessons…</p>}
+      {list?.length === 0 && <div className={s.empty}>
+        <Clapperboard size={30}/>
+        <div>
+          <h2>No saved lessons yet</h2>
+          <p>Open a lesson link or <Link href="/upload">add a video</Link>. For on-device practice, choose the same file again to resume.</p>
         </div>
-      )}
-
-      {!!list?.length && (
-        <>
-          <ul className={s.list}>
-            {list.map((l) => (
-              <li key={l.id} className={s.item}>
-                <Link href={`/lesson/${encodeURIComponent(l.id)}`} className={s.open}>
-                  {l.thumb ? (
-                    // eslint-disable-next-line @next/next/no-img-element -- a data: URL, nothing to optimise
-                    <img src={l.thumb} alt="" className={s.thumb} />
-                  ) : (
-                    <span className={s.thumb} aria-hidden />
-                  )}
-                  <span>
-                    <span className={s.title}>{l.title}</span>
-                    <span className="meta">
-                      {copy.duration(l.durationS)} · {copy.dancers(l.dancers)} · {copy.opened}{" "}
-                      {fmtDate(l.lastOpened)}
-                    </span>
+      </div>}
+      {!!list?.length && <>
+        <ul className={s.list}>
+          {list.map((l) => <li key={l.id}>
+            <div className={s.item}>
+              <Link href={"/" + (l.pending ? "job" : "lesson") + "/" + encodeURIComponent(l.id)}
+                className={s.open} prefetch={false}>
+                {l.thumb ? <img src={l.thumb} alt="" className={s.thumb}/> :
+                  <span className={s.thumb} aria-hidden>{l.pending ? <Clock3/> : <Play/>}</span>}
+                <span>
+                  <b>{l.title}</b>
+                  <span className="meta">
+                    {l.durationS > 0 && copy.duration(l.durationS) + " · "}
+                    {l.pending ? "Open progress" : l.dancers ? copy.dancers(l.dancers) : "Video practice"}
                   </span>
-                </Link>
-                <button
-                  type="button"
-                  className={s.remove}
-                  aria-label={`${copy.remove}: ${l.title}, ${fmtDate(l.lastOpened)}`}
-                  onClick={() => {
-                    forgetLesson(l.id);
-                    setList(listMyLessons());
-                  }}
-                >
-                  {copy.remove}
-                </button>
-              </li>
-            ))}
-          </ul>
-          <p className="meta" style={{ marginTop: 12 }}>{copy.removeNote}</p>
-        </>
-      )}
-
-      {Object.keys(LESSONS).length === 0 ? null : (
-      <section className={s.examples}>
-        <h2 className="constraints-heading">{copy.examplesHeading}</h2>
-        <p className="meta">{copy.examplesNote}</p>
-        <ul className={s.exampleList}>
-          {Object.entries(LESSONS).map(([slug, lesson]) => (
-            <li key={slug}>
-              <Link href={`/lesson/${slug}`}>{lesson.title}</Link>
-            </li>
-          ))}
+                  <span className="meta">{copy.opened} {fmtDate(l.lastOpened)}</span>
+                </span>
+              </Link>
+              <button className={s.remove} aria-expanded={remove === l.id} title={copy.remove}
+                aria-label={copy.remove + ", " + l.title + ", " + fmtDate(l.lastOpened)}
+                onClick={() => setRemove(remove === l.id ? "" : l.id)}><X size={18}/></button>
+            </div>
+            {remove === l.id && <div className={s.confirm}>
+              <p>{copy.removeNote}</p>
+              <button onClick={() => { forgetLesson(l.id); setRemove(""); setList(listMyLessons()); }}>Forget lesson</button>
+              <button onClick={() => setRemove("")}>Cancel</button>
+            </div>}
+          </li>)}
         </ul>
+      </>}
+      <section className={s.sample}>
+        <h2>Practice a sample</h2>
+        <Link href={"/lesson/"+SAMPLE_ID} className={s.open} prefetch={false}>
+          <img src="/sample/side-to-side.webp" alt="" className={s.thumb}/>
+          <span><b>{LESSONS[SAMPLE_ID].title}</b>
+            <span className="meta">24 counts · 100 bpm</span>
+            <span className="meta">Original animation · 3D views</span>
+          </span>
+          <ArrowUpRight size={21}/>
+        </Link>
       </section>
-      )}
     </main>
-    </>
-  );
+  </>;
 }

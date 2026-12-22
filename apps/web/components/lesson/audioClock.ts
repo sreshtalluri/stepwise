@@ -1,8 +1,11 @@
 "use client";
 
+import { alignSong } from "../../lib/localLesson";
+import { localAacTiming, sameAacTimeline } from "../../lib/aacTiming";
+
 import { useEffect, useRef } from "react";
 import {
-  aroundLoop, loopFor, mediaAt, nextSeekLatency, SEEK_LATENCY_START_S, steadyOffset, untilWrap, wrapsAt,
+  aroundLoop, loopFor, mediaAt, nextSeekLatency, playStart, SEEK_LATENCY_START_S, steadyOffset, untilWrap, wrapsAt,
   type Loop, type TimeMap,
 } from "../../lib/clockMap";
 
@@ -40,8 +43,14 @@ import {
 
 export interface AudioClock {
   ctx: AudioContext;
+  /** Save the exact requested frame before the browser advances it. */
+  preparePlay(video: HTMLVideoElement): void;
+  /** play() has been requested but the browser has yet to deliver play. */
+  readonly starting: boolean;
   /** Music is coming from here right now (else the video's own sound is). */
   engaged: boolean;
+  /** Don't click or show an earlier count while rendering a fresh play. */
+  audibleFrom: number;
   rate: number;
   /** Media seconds the music plays at context time `at`. Valid while engaged. */
   mediaAt(at: number): number;
@@ -136,6 +145,24 @@ export function audioContext(): AudioContext | null {
  * for a lesson that has none (a second download of the whole video, 3-9 MB, and
  * WebKit decodes HE-AAC audio 118 ms early: see audioShiftS).
  */
+export function forgetAudio(url: string) {
+  for (const key of decoded.keys()) if (key.split(" ").includes(url)) decoded.delete(key);
+}
+
+/** A single local decode feeds both the tempo worker and audio transport.
+ * A replacement track must never fall through to the source audio. */
+export async function localChannels(source: string, song: string | null, duration: number, offset: number) {
+  const ctx = audioContext();
+  if (!ctx) throw new Error("Web Audio unavailable");
+  const channels = await decode(ctx, [song ?? source]);
+  if (song) {
+    const aligned = channels.map((channel) => alignSong(channel, ctx.sampleRate, duration, offset));
+    decoded.set(song, Promise.resolve(aligned));
+    return { samples: aligned[0], sampleRate: ctx.sampleRate };
+  }
+  return { samples: channels[0], sampleRate: ctx.sampleRate };
+}
+
 const decoded = new Map<string, Promise<Float32Array[]>>();
 function decode(ctx: AudioContext, urls: readonly string[]): Promise<Float32Array[]> {
   const url = urls.join(" ");
@@ -151,12 +178,45 @@ function decode(ctx: AudioContext, urls: readonly string[]): Promise<Float32Arra
       }
       throw new Error("audio fetch failed");
     })()
-      .then((bytes) => new Promise<AudioBuffer>((ok, fail) => ctx.decodeAudioData(bytes, ok, fail)))
-      .then((buf) => {
-        const left = buf.getChannelData(0);
-        return [left, buf.numberOfChannels > 1 ? buf.getChannelData(1) : left];
+      .then(async (bytes) => {
+        // Only local media can have this mismatch. Read the timing before
+        // Web Audio takes ownership of the input. Cloud lessons have AAC-LC.
+        const timing = urls.length === 1 && urls[0].startsWith("blob:") ? localAacTiming(bytes) : null;
+        const decodeBuffer = (data: ArrayBuffer) => new Promise<AudioBuffer>((ok, fail) => ctx.decodeAudioData(data, ok, fail));
+        const size = bytes.byteLength;
+        let buf = await decodeBuffer(bytes);
+        const correction = timing?.(buf.length, buf.sampleRate);
+        const recovery = correction?.recovery;
+        let delay = correction?.delay ?? 0;
+        // Recover the attack on a clip that starts right on the beat. Bound
+        // the additional allocation like the local file path in /practice.
+        if (recovery && size + buf.length * buf.numberOfChannels * 4 <= 64*1024*1024) {
+          try {
+            const copy = await (await fetch(urls[0])).arrayBuffer();
+            if (recovery.prepare(copy)) {
+              const retry = await decodeBuffer(copy);
+              if (retry.numberOfChannels === buf.numberOfChannels && retry.sampleRate === buf.sampleRate &&
+                  sameAacTimeline(buf.getChannelData(0), retry.getChannelData(0), recovery, buf.sampleRate)) {
+                buf = retry;
+                delay = recovery.delay;
+              }
+            }
+          } catch { /* Keep the first decode and pad any missing beginning. */ }
+        }
+        const channel = (i: number) => {
+          const samples = buf.getChannelData(i);
+          if (delay <= 0) return samples.subarray(-delay);
+          const aligned = new Float32Array(samples.length + delay);
+          aligned.set(samples, delay);
+          return aligned;
+        };
+        const left = channel(0);
+        return [left, buf.numberOfChannels > 1 ? channel(1) : left];
       });
-    p.catch(() => decoded.delete(url));
+    p.catch(() => { if (decoded.get(url) === p) decoded.delete(url); });
+    // Keep strict-mode remounts cheap without retaining the uncompressed
+    // samples of every three-minute lesson visited in this tab.
+    decoded.clear();
     decoded.set(url, p);
   }
   return p;
@@ -247,6 +307,8 @@ export function useAudioClock(
   loopKey: string,
   offsetMs: number,
   audioUrl: string | null = null,
+  replacement = false,
+  onUnavailable?: (text: string) => void,
 ) {
   const speedRef = useRef(speed);
   const offsetRef = useRef(offsetMs);
@@ -259,6 +321,11 @@ export function useAudioClock(
     if (!video || !ctx || !url) return;
     let cancelled = false;
     let stretch: any = null;
+    let blockMs = 120;
+    let requested: number | undefined;
+    let easeUntil = 0;
+    let stopWaiting: (() => void) | undefined;
+    if (replacement) video.muted = true;
     let map: TimeMap = { output: 0, input: 0, rate: 1, loop: null };
     let wrapsSeen = 0;
     /** The picture has been sent to the loop's start for the wrap that is coming. */
@@ -270,6 +337,7 @@ export function useAudioClock(
     let lastFix = 0;
     let raf = 0;
     const gain = ctx.createGain();
+    const gate = ctx.createGain();
     gain.gain.value = volume; // linear, as video.volume was
     gain.connect(ctx.destination);
     gainRef.current = gain;
@@ -293,10 +361,16 @@ export function useAudioClock(
     const heard = (perfMs: number) => ctxTimeAt(ctx, perfMs) - offsetRef.current / 1000;
     const clock: AudioClock = {
       ctx,
+      preparePlay: (v) => {
+        // The tiny poster fragment in frameSource belongs to frame zero.
+        if (v === video) requested = v.currentTime <= .0011 ? 0 : v.currentTime;
+      },
+      get starting() { return requested != null; },
       engaged: false,
+      audibleFrom: 0,
       rate: speedRef.current,
       mediaAt: (at) => mediaAt(map, at),
-      heardAt: (perfMs) => mediaAt(map, heard(perfMs)),
+      heardAt: (perfMs) => mediaAt(map, Math.max(clock.audibleFrom, heard(perfMs))),
       get loop() {
         return map.loop;
       },
@@ -307,26 +381,36 @@ export function useAudioClock(
       clockEvents?.dispatchEvent(new Event("change"));
     };
 
-    /**
-   * The music plays media `input` from 30 ms on, looping if a loop is set.
-   * The stretcher's own latency is NOT added here: its worklet already adds
-   * outputLatency to the time it plays and inputLatency to the input it reads, so
-   * `output`/`input` land as booked at every rate. On the beep clip (2026-11-28) the
-   * half-peak onset of each music beep sits 0..+11 ms from the click at 1x..0.25x,
-   * Chromium and WebKit. What reads as the music running early at slow speeds
-   * (−30 ms at 0.5x, −150 ms at 0.25x) is the stretch's pre-echo: the 120 ms window,
-   * slowed down, smears a beat's start ±60 ms/rate, about −20 dB, ahead of it.
-   */
-    const book = (input: number) => {
-      const output = ctx.currentTime + AHEAD_S;
+    // The worklet compensates its own analysis latency in steady state.
+    // Schedule early enough to render the very first attack on a new play.
+    const book = (input: number, ahead = AHEAD_S, freshPlay = false) => {
+      const now = ctx.currentTime;
+      const output = now + ahead;
       const rate = speedRef.current;
+      const { blockMs: desired, preRollS } = playStart(rate, 0);
+      if (desired !== blockMs) {
+        blockMs = desired;
+        stretch.configure({ blockMs: desired, intervalMs: desired / 4 });
+      }
       map = { output, input, rate, loop: loopFor(loopRef.current, input) };
       wrapsSeen = 0;
       preSeeked = false;
+      // The worklet zero-pads negative samples at the start of a file.
+      // In the middle of a song, keep the previous beat out of the
+      // speakers too. A live speed or loop edit should stay continuous.
+      const warmup = freshPlay ? Math.min(ahead, preRollS) : 0;
+      if (freshPlay || !clock.engaged) {
+        clock.audibleFrom = freshPlay ? output : now;
+        gate.gain.cancelScheduledValues(now);
+        gate.gain.setValueAtTime(0, now);
+        gate.gain.setValueAtTime(0, clock.audibleFrom);
+        gate.gain.linearRampToValueAtTime(1, clock.audibleFrom + .001);
+      }
       // Always both loop edges: a new segment inherits the last one's.
       // `shift`: where media time sits in the decoded buffer (audioShiftS).
       stretch.schedule({
-        active: true, output, input: Math.max(0, input + shift), rate,
+        active: true, output: output - warmup,
+        input: Math.max(0, input + shift) - warmup * rate, rate,
         loopStart: map.loop ? map.loop[0] + shift : 0, loopEnd: map.loop ? map.loop[1] + shift : 0,
       });
       clock.engaged = true;
@@ -340,44 +424,79 @@ export function useAudioClock(
       video.currentTime = to;
     };
 
-    const start = () => {
+    const finishEase = () => {
+      if (!easeUntil) return;
+      easeUntil = 0;
+      video.playbackRate = speedRef.current;
+    };
+    const start = (target?: number) => {
       if (!stretch || cancelled) return;
+      finishEase();
       if (ctx.state !== "running") {
         // Not unlocked by a tap yet: the video's own sound carries this play.
         clock.engaged = false;
-        video.muted = false;
-        void ctx.resume().then(() => { if (!video.paused && !cancelled) start(); }).catch(() => {});
+        video.muted = replacement;
+        void ctx.resume().then(() => { if (!video.paused && !cancelled) start(target); }).catch(() => {});
         changed();
         return;
       }
       const now = performance.now();
       const lp = loopRef.current;
-      let from = video.currentTime;
+      let from = target ?? video.currentTime;
       // Playing on past the loop's end goes back to its start, as it always has.
       if (lp && from >= lp[1]) seekPicture((from = lp[0]), now);
-      // The sound booked now is heard a moment later (and the learner's nudge later
-      // still): by then the picture is this far on. Folded if that crosses the loop's end.
-      const lead = AHEAD_S + offsetRef.current / 1000;
-      book(Math.max(0, mediaAt({ output: 0, input: from, rate: speedRef.current, loop: loopFor(lp, from) }, lead)));
       video.muted = true;
+      if (target != null) {
+        const { ahead, easeS } = playStart(speedRef.current, offsetRef.current);
+        book(from, ahead, true);
+        if (easeS > 0 && !video.seeking) {
+          easeUntil = ctx.currentTime + easeS;
+          video.playbackRate = .25;
+        }
+      } else {
+        // Already playing during the handoff from the video's own audio.
+        const lead = AHEAD_S + offsetRef.current / 1000;
+        book(Math.max(0, mediaAt({ output: 0, input: from, rate: speedRef.current, loop: loopFor(lp, from) }, lead)));
+      }
       lastFix = now;
     };
     const stop = () => {
+      finishEase();
+      requested = undefined;
       if (!stretch) return;
+      gate.gain.cancelScheduledValues(ctx.currentTime);
+      gate.gain.setValueAtTime(0, ctx.currentTime);
       stretch.schedule({ active: false, output: ctx.currentTime });
       clock.engaged = false;
       changed();
     };
     // A new speed or loop: the music carries on from where it is.
     restart.current = () => {
-      if (clock.engaged) book(clock.mediaAt(ctx.currentTime + AHEAD_S));
+      if (!clock.engaged) return;
+      if (ctx.currentTime < map.output) {
+        book(map.input, map.output - ctx.currentTime, clock.audibleFrom === map.output);
+        return;
+      }
+      finishEase();
+      const next = clock.mediaAt(ctx.currentTime + AHEAD_S);
+      const lp = loopRef.current;
+      // A newly chosen range may exclude the old clock position. Don't
+      // schedule an unlooped segment while waiting for the seek event.
+      if (lp && (next >= lp[1] || next < lp[0])) {
+        start();
+      } else {
+        book(next);
+      }
     };
     // A new nudge: the music moves against the picture, so line them up afresh.
     realign.current = () => {
       if (clock.engaged) start();
     };
 
-    const onPlay = () => start();
+    const onPlay = () => {
+      start(requested);
+      requested = undefined;
+    };
     const onPause = () => stop();
     const onEnded = () => {
       // The video ran out before the wrap reached it (a loop up to the last frame).
@@ -386,8 +505,10 @@ export function useAudioClock(
       void video.play().catch(() => {});
     };
     const onSeeking = () => {
-      if (selfSeek) return;
-      if (!video.paused) start();
+      if (selfSeek || video.paused || requested != null) return;
+      // WebKit can deliver this after "play" for the same target.
+      if (clock.engaged && ctx.currentTime < map.output && Math.abs(video.currentTime - map.input) < .003) return;
+      start(video.currentTime);
     };
     const landed = (resumedMs: number, shownMs: number, media: number) => {
       if (!sent) return;
@@ -424,6 +545,7 @@ export function useAudioClock(
     const follow = () => {
       raf = requestAnimationFrame(follow);
       if (!clock.engaged || video.paused) return;
+      if (easeUntil && ctx.currentTime >= easeUntil) finishEase();
       const now = performance.now();
       const lp = map.loop;
       if (lp) {
@@ -465,11 +587,11 @@ export function useAudioClock(
     void (async () => {
       try {
         const [channels, { default: SignalsmithStretch }] = await Promise.all([
-          decode(ctx, audioUrl ? [audioUrl, url] : [url]),
+          decode(ctx, audioUrl ? (replacement ? [audioUrl] : [audioUrl, url]) : [url]),
           // Served as-is from public/, never bundled: it builds its AudioWorklet from
           // its own source text (`${Module}`), which a bundler's rewrite breaks (the
           // worklet then never answers). MIT, see NOTICE.
-          import(/* webpackIgnore: true */ /* turbopackIgnore: true */ STRETCH_SRC),
+          import(/* webpackIgnore: true */ /* turbopackIgnore: true */ window.location.origin + STRETCH_SRC),
         ]);
         if (cancelled) return;
         // The stretcher's worklet only answers once the context runs, which needs a
@@ -483,6 +605,7 @@ export function useAudioClock(
               ok();
             };
             ctx.addEventListener("statechange", on);
+            stopWaiting = () => { ctx.removeEventListener("statechange", on); ok(); };
           });
           if (cancelled) return;
         }
@@ -491,7 +614,8 @@ export function useAudioClock(
         if (cancelled) return stretch.disconnect();
         await stretch.addBuffers(channels.map((c) => c.slice()));
         if (cancelled) return stretch.disconnect();
-        stretch.connect(gain);
+        stretch.connect(gate);
+        gate.connect(gain);
         clockRef.current = clock;
         video.addEventListener("play", onPlay);
         video.addEventListener("pause", onPause);
@@ -503,7 +627,9 @@ export function useAudioClock(
         stage("ready");
         if (!video.paused) start();
       } catch (e) {
-        // Any failure: the video keeps its own sound.
+        if (cancelled) return;
+        if (replacement) onUnavailable?.("The selected song couldn’t play here. Try another file or use cloud processing.");
+        // For normal lessons the video always retains its native audio fallback.
         stage(`failed: ${String((e as Error)?.message ?? e).slice(0, 80)}`);
         console.warn("[audioClock] music stays on the video:", e);
       }
@@ -511,6 +637,7 @@ export function useAudioClock(
 
     return () => {
       cancelled = true;
+      stopWaiting?.();
       stage("off");
       GESTURES.forEach((e) => document.removeEventListener(e, unlock, true));
       cancelAnimationFrame(raf);
@@ -524,6 +651,7 @@ export function useAudioClock(
         stretch.schedule({ active: false, output: ctx.currentTime });
         stretch.disconnect();
       }
+      gate.disconnect();
       gain.disconnect();
       video.muted = false;
       video.playbackRate = speedRef.current;
@@ -534,7 +662,7 @@ export function useAudioClock(
       changed();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- speed, loop, nudge and volume are applied below without a reload
-  }, [video, url, audioUrl]);
+  }, [video, url, audioUrl, replacement, onUnavailable]);
 
   useEffect(() => {
     speedRef.current = speed;

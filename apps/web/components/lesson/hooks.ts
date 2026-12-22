@@ -1,23 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Focus } from "../Stage3D";
-import {
-  projectBoxToFrame,
-  containFit,
-  cropTransform,
-  sourceAspect,
-  followStep,
-  damp,
-  sampleIndexAt,
-  FOLLOW,
-  type MotionResult,
-  type Rect,
-  type Vec3,
-} from "../../lib/motion";
-import { dancerBox, stillCrop } from "../../lib/dancers";
-import type { Detections } from "../../lib/flow";
-import { countAtTime, type CountGrid } from "../../../../packages/navigation/src/core";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { Rect } from "../../lib/motion";
+import { spotlight, stillCrop } from "../../lib/dancers";
+import { frameSource } from "../../lib/video";
+import type { CountGrid } from "../../../../packages/navigation/src/core";
+import { visibleCount } from "../../lib/transport";
 import { clicksAhead, type ClickMode } from "../../lib/metronome";
 import { audioContext, clockEvents, clockRef, syncStats } from "./audioClock";
 
@@ -144,7 +132,7 @@ export function useVideoClock(
         onWrapRef.current?.();
       }
       timeRef.current = t;
-      if (Math.abs(t - lastPublished) > 0.1) {
+      if (video.paused || Math.abs(t - lastPublished) > 0.08) {
         lastPublished = t;
         setDisplayTime(t);
       }
@@ -154,6 +142,13 @@ export function useVideoClock(
     const step = (now: number, meta: { mediaTime: number; expectedDisplayTime?: number }) => {
       if (cancelled) return;
       lastFrameAt = performance.now();
+      // A seek can race a final callback from the old position. A paused
+      // beat button should display the requested time, not the previous frame.
+      if (video.paused || video.seeking) {
+        if (video.paused && !video.seeking) publish(video.currentTime);
+        rvfcHandle = video.requestVideoFrameCallback(step);
+        return;
+      }
       const t = timing;
       t.lateMs += 0.1 * (Math.max(0, now - (meta.expectedDisplayTime ?? now)) - t.lateMs);
       syncStats.frameLateMs = Math.round(t.lateMs);
@@ -192,7 +187,7 @@ export function useVideoClock(
     };
   }, [video, loopRef, onWrapRef, timing]);
 
-  return { timeRef, meshTimeRef, smoothTimeRef, displayTime };
+  return { timeRef, meshTimeRef, smoothTimeRef, displayTime, setDisplayTime };
 }
 
 /**
@@ -200,8 +195,8 @@ export function useVideoClock(
  * numerals must turn over on the beat, not on a 10 Hz display tick. +40 ms because a
  * seek to a count boundary lands a hair early on some decoders.
  */
-export function useCount(timeRef: React.RefObject<number>, grid: CountGrid, step = 1): number {
-  const at = () => Math.floor(countAtTime(grid, timeRef.current + 0.04) / step) * step;
+export function useCount(timeRef: React.RefObject<number>, grid: CountGrid, step: number, end?: number): number {
+  const at = () => visibleCount(grid, timeRef.current, step, end);
   const [count, setCount] = useState(at);
   useEffect(() => {
     let h = 0;
@@ -213,7 +208,7 @@ export function useCount(timeRef: React.RefObject<number>, grid: CountGrid, step
     h = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `at` is over these
-  }, [timeRef, grid, step]);
+  }, [timeRef, grid, step, end]);
   return count;
 }
 
@@ -330,8 +325,12 @@ export function useMetronome(
       const now = ctx.currentTime;
       // With the music on the audio clock, clicks are booked on the same mapping:
       // exact by construction, no lead. Otherwise from the video, with the lead.
-      const clock = clockRef.current?.engaged ? clockRef.current : null;
-      if (!clock && (video.paused || video.seeking)) return;
+      const transport = clockRef.current;
+      const clock = transport?.engaged ? transport : null;
+      // play() clears paused synchronously. A timer tick before the play
+      // event must not sound count 1 on the video clock while the worklet
+      // is still waiting to book the first note. book() ticks us again.
+      if (!clock && (transport?.starting || video.paused || video.seeking)) return;
       const rate = clock ? clock.rate : video.playbackRate;
       const t = clock ? clock.mediaAt(now) : video.currentTime;
       const lead = clock ? 0 : videoLead;
@@ -341,6 +340,7 @@ export function useMetronome(
       for (const c of clicksAhead({ grid, loop, t, rate, lookahead: LOOKAHEAD_S + Math.max(lead, 0), mode, wrap: !!clock })) {
         const when = now + c.in - lead;
         if (when < now) continue; // too late to sound on time
+        if (clock && when < clock.audibleFrom - 1e-6) continue; // before the requested frame
         if (when < last + gap) continue; // already booked on an earlier tick
         blip(when, c.label);
         last = when;
@@ -392,93 +392,6 @@ export function useMedia(query: string): boolean {
 export const PHONE_QUERY = "(max-width: 767px), (max-height: 520px)";
 
 /**
- * Crop-follow for the video pane, so a dancer who travels stays framed.
- *
- * Framed from the SAME number the 3D frames when a 3D pane is mounted
- * (`focusRef.body`, projected through the clip's camera), else from the contract's
- * own joints through that camera (`dancerBox`) — never a second tracker. Damped in
- * frame space with the 3D rig's tuning, so the two panes lag identically.
- *
- * Runs on its own rAF loop, writes `style.transform` directly, and only touches React
- * state when a boolean flips.
- */
-export function useVideoCrop(
-  video: HTMLVideoElement | null,
-  doc: MotionResult,
-  focusRef: React.RefObject<Focus | null>,
-  timeRef: React.RefObject<number>,
-  personIndex: number,
-  follow: boolean,
-  mirrored: boolean,
-) {
-  const [status, setStatus] = useState({ cropped: false, clipped: false });
-
-  useEffect(() => {
-    if (!video) return;
-    const mirror = mirrored ? "scaleX(-1) " : "";
-    if (!follow) {
-      video.style.transform = mirrored ? "scaleX(-1)" : "";
-      setStatus({ cropped: false, clipped: false });
-      return;
-    }
-
-    let handle = 0;
-    let last = performance.now();
-    let centre: Vec3 | null = null;
-    let height = 0;
-    let reported = { cropped: false, clipped: false };
-
-    const tick = (now: number) => {
-      handle = requestAnimationFrame(tick);
-      const dt = Math.min((now - last) / 1000, 0.1);
-      last = now;
-      const focus = focusRef.current;
-      const raw: Rect | null = focus
-        ? projectBoxToFrame(
-            doc,
-            [focus.body.min.x, focus.body.min.y, focus.body.min.z],
-            [focus.body.max.x, focus.body.max.y, focus.body.max.z],
-          )
-        : dancerBox(doc, personIndex, sampleIndexAt(doc.sample_times_s, timeRef.current));
-      // Behind the camera plane, or no bounds yet: hold the last good crop rather
-      // than snap to centre. A jump is a worse lie than a stale frame.
-      if (!raw || raw.height <= 0) return;
-
-      const target: Vec3 = [raw.x + raw.width / 2, raw.y + raw.height / 2, 0];
-      if (!centre) {
-        centre = target;
-        height = raw.height;
-      } else {
-        centre = followStep(centre, target, FOLLOW.deadzoneFraction * raw.height, dt);
-        height = damp(height, raw.height, FOLLOW.tauDistance, dt);
-      }
-
-      // `object-fit: contain` letterboxes the frame inside the element, and
-      // cropTransform works in element fractions with that letterbox in it.
-      const fit = containFit(sourceAspect(doc), video.clientWidth, video.clientHeight);
-      const win = cropTransform({ x: centre[0] - raw.width / 2, y: centre[1] - height / 2, width: raw.width, height }, fit);
-      video.style.transform = `${mirror}translate(${(win.tx * 100).toFixed(3)}%, ${(win.ty * 100).toFixed(3)}%) scale(${win.zoom.toFixed(4)})`;
-
-      const next = {
-        cropped: win.zoom > 1.05,
-        clipped: raw.x < 0 || raw.y < 0 || raw.x + raw.width > 1 || raw.y + raw.height > 1,
-      };
-      if (next.cropped !== reported.cropped || next.clipped !== reported.clipped) {
-        reported = next;
-        setStatus(next);
-      }
-    };
-    handle = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(handle);
-      video.style.transform = mirrored ? "scaleX(-1)" : "";
-    };
-  }, [video, doc, focusRef, timeRef, personIndex, follow, mirrored]);
-
-  return status;
-}
-
-/**
  * Screen Wake Lock while `on`, re-taken when the tab comes back (the OS drops it on
  * hide). Silently does nothing where unsupported — the lesson still works.
  */
@@ -507,98 +420,6 @@ export function useWakeLock(on: boolean) {
 }
 
 /**
- * The detector's 2D pass (`GET /jobs/{job_id}/detections`), fetched only once
- * some dancer's picker box came back null (`enabled`) -- the common case
- * never asks for it. `lib/dancers.ts`'s `pickerBox` is what actually falls
- * back to it; this hook only gets the bytes. One attempt, silently null on
- * failure: a missing fallback just means that dancer keeps the whole-frame
- * still it already had, not a broken picker.
- */
-export function useDetectionsFallback(jobId: string, enabled: boolean): Detections | null {
-  const [det, setDet] = useState<Detections | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/detections`, { cache: "no-store" });
-        if (!res.ok) return;
-        const body = (await res.json()) as Detections;
-        if (!cancelled && Array.isArray(body?.dancers) && Array.isArray(body.times)) setDet(body);
-      } catch {
-        // stays null: the picker keeps its whole-frame fallback
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [jobId, enabled]);
-  return det;
-}
-
-/** `GET /jobs/{job_id}/extras` -- see services/motion-api/api.py. */
-export interface ExtraInfo {
-  id: number;
-  thumb: { time: number; box: Rect };
-  seconds_on_screen: number | null;
-  status: "available" | "queued" | "processing" | "added" | "failed";
-}
-
-/**
- * "Someone missing? Show more people": everyone the clip saw who tools/
- * dancer_select.py left out as background, and a way to ask for one of them
- * to be added to this lesson.
- *
- * Fetched only once the picker is open (`enabled`), and re-fetched every few
- * seconds only while something is actually `queued`/`processing` -- a learner
- * who never opens this panel, or who opens it and asks for nothing, costs one
- * request, not a standing poll.
- */
-export function useExtras(jobId: string, enabled: boolean): { extras: ExtraInfo[]; add: (id: number) => Promise<string | null> } {
-  const [extras, setExtras] = useState<ExtraInfo[]>([]);
-  const inFlight = extras.some((e) => e.status === "queued" || e.status === "processing");
-
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/extras`, { cache: "no-store" });
-      if (!res.ok) return;
-      const body = (await res.json()) as { extras?: ExtraInfo[] };
-      if (Array.isArray(body?.extras)) setExtras(body.extras);
-    } catch {
-      // keeps the last good list; the toggle just stays as it was
-    }
-  }, [jobId]);
-
-  useEffect(() => {
-    if (enabled) void load();
-  }, [enabled, load]);
-
-  useEffect(() => {
-    if (!enabled || !inFlight) return;
-    const t = setInterval(load, 3000);
-    return () => clearInterval(t);
-  }, [enabled, inFlight, load]);
-
-  async function add(id: number): Promise<string | null> {
-    try {
-      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/extras/${id}`, { method: "POST" });
-      const body = (await res.json().catch(() => null)) as
-        | { id: number; status: ExtraInfo["status"] }
-        | { detail?: { error?: { message?: string } } }
-        | null;
-      if (!res.ok) return (body as { detail?: { error?: { message?: string } } } | null)?.detail?.error?.message ?? null;
-      const { status } = body as { id: number; status: ExtraInfo["status"] };
-      setExtras((prev) => prev.map((e) => (e.id === id ? { ...e, status } : e)));
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  return { extras, add };
-}
-
-/**
  * Stills from THIS clip, for the dancer picker: one frame per request, cropped to
  * `stillCrop(box)`, as a JPEG data URL. A second, muted, never-shown `<video>` on the
  * same URL does the seeking, so the lesson's own clock is never touched. Requests run
@@ -623,30 +444,45 @@ export function useFrameGrabs(
   const key = JSON.stringify(requests);
   useEffect(() => {
     if (!enabled || !requests.length) return;
+    setUrls(requests.map(() => undefined));
     let cancelled = false;
     const v = document.createElement("video");
     v.crossOrigin = "anonymous";
     v.muted = true;
     v.playsInline = true;
     v.preload = "auto";
-    v.src = videoUrl;
+    v.src = frameSource(videoUrl);
     const set = (i: number, url: string | null) => setUrls((prev) => prev.map((u, k) => (k === i ? url : u)));
     const failAll = () => setUrls((prev) => prev.map((u) => (u === undefined ? null : u)));
+    let stopWaiting: (() => void) | undefined;
     const waitFor = (ev: string, ms: number) =>
       new Promise<boolean>((resolve) => {
-        const t = window.setTimeout(() => resolve(false), ms);
-        v.addEventListener(ev, () => (clearTimeout(t), resolve(true)), { once: true });
-        v.addEventListener("error", () => (clearTimeout(t), resolve(false)), { once: true });
+        const finish = (ok: boolean) => {
+          clearTimeout(timer);
+          v.removeEventListener(ev, ready);
+          v.removeEventListener("error", fail);
+          stopWaiting = undefined;
+          resolve(ok);
+        };
+        const ready = () => finish(true);
+        const fail = () => finish(false);
+        stopWaiting = fail;
+        const timer = window.setTimeout(fail, ms);
+        v.addEventListener(ev, ready);
+        v.addEventListener("error", fail);
       });
     (async () => {
       if (v.readyState < 2 && !(await waitFor("loadeddata", 15000))) return void (cancelled || failAll());
       for (let i = 0; i < requests.length && !cancelled; i++) {
         const { t, box } = requests[i];
-        const seeked = waitFor("seeked", 6000);
-        v.currentTime = Math.max(0.001, t);
-        if (!(await seeked) || cancelled || v.readyState < 2) {
-          if (!cancelled) set(i, null);
-          continue;
+        const target = Math.max(0.001, t);
+        if (v.seeking || Math.abs(v.currentTime - target) > .001) {
+          const seeked = waitFor("seeked", 6000);
+          v.currentTime = target;
+          if (!(await seeked) || cancelled || v.readyState < 2) {
+            if (!cancelled) set(i, null);
+            continue;
+          }
         }
         const vw = v.videoWidth, vh = v.videoHeight;
         if (!vw || !vh) {
@@ -659,10 +495,20 @@ export function useFrameGrabs(
         c.height = 320;
         let url: string | null = null;
         try {
-          c.getContext("2d")?.drawImage(v, r.x * vw, r.y * vh, r.width * vw, r.height * vh, 0, 0, 240, 320);
+          const ctx = c.getContext("2d");
+          if (!ctx) throw new Error("Canvas unavailable");
+          ctx.drawImage(v, r.x * vw, r.y * vh, r.width * vw, r.height * vh, 0, 0, c.width, c.height);
+          const mask = spotlight(box, r);
+          if (mask) {
+            ctx.fillStyle = "rgba(17, 15, 13, .55)";
+            ctx.beginPath();
+            ctx.rect(0, 0, c.width, c.height);
+            ctx.rect(mask.x * c.width, mask.y * c.height, mask.width * c.width, mask.height * c.height);
+            ctx.fill("evenodd");
+          }
           url = c.toDataURL("image/jpeg", 0.8);
         } catch {
-          url = null; // tainted after all: fall back to the live video
+          url = null;
         }
         set(i, url);
       }
@@ -671,6 +517,9 @@ export function useFrameGrabs(
     })();
     return () => {
       cancelled = true;
+      stopWaiting?.();
+      v.removeAttribute("src");
+      v.load();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is `requests`
   }, [videoUrl, key, enabled]);

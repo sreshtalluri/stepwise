@@ -66,6 +66,14 @@ class Counts(BaseModel):
     )
     seconds_per_count: PositiveFloat
     confidence: confloat(ge=0.0, le=1.0)
+    count_one_confidence: confloat(ge=0.0, le=1.0) | None = None
+    phrase_contrast: confloat(ge=0.0, le=1.0) | None = None
+    beat_times_s: list[confloat(ge=0.0)] | None = Field(
+        None,
+        description='The same local beat map used in the finished lesson, when real tempo variation was detected.',
+        max_length=4096,
+        min_length=2,
+    )
 
 
 class Milestones(BaseModel):

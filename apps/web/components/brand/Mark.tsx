@@ -15,7 +15,7 @@ export default function Mark({ className }: { className?: string }) {
   return (
     <svg
       className={className}
-      viewBox={`${x0} ${y0} ${x1 - x0} ${y1 - y0}`}
+      viewBox={[x0, y0, x1 - x0, y1 - y0].map((n) => n.toFixed(5)).join(" ")}
       aria-hidden="true"
       focusable="false"
       dangerouslySetInnerHTML={{ __html: SHAPES }}

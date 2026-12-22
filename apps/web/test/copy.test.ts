@@ -158,10 +158,11 @@ test("marketing states no processing-time number — PRD §3, §7", () => {
   const duration =
     /\b(\d+|a|an|one|two|three|a few|a couple of)[\s–-]*(to\s+\d+\s*)?(minute|hour)s?\b/i;
   for (const [path, line] of marketingLines) {
+    if (line === "Up to 3 minutes") continue; // Video duration, not processing time.
     assert.ok(!duration.test(line), `${path} states an unmeasured processing time: ${line}`);
   }
   // The clip-length cap is a real, enforced constraint and must be stated.
-  assert.match(copy.marketing.hero.facts.join(" "), /60 seconds/);
+  assert.match(copy.marketing.hero.facts.join(" "), /3 minutes/);
 });
 
 test("upload constraints match the multi-dancer revision — PRD §5", () => {
@@ -172,10 +173,10 @@ test("upload constraints match the multi-dancer revision — PRD §5", () => {
     !/\bone dancer\b(?!\s+or)/i.test(all),
     `upload copy caps the clip at one dancer: ${all}`,
   );
-  // "Up to six" is the exact cap (dancer_select.MAX_MAIN = 6).
+  // Six is a mesh budget. No cap on the number of dancers in view.
   assert.match(all, /several|or a few|up to six/i);
   // The constraints that ARE real (PRD §3 ingest row, §5) must still be stated.
-  assert.match(all, /60 seconds/i);
+  assert.match(all, /3 minutes/i);
   assert.match(all, /cuts/i);
   assert.match(all, /still/i);
 });
@@ -383,4 +384,13 @@ test("a too-large file is not told to check its connection", () => {
   assert.doesNotMatch(copy.upload.errors.tooLarge, /connection/i);
   // The limit it names is the one the page checks (Cloudflare's 100 MB body cap, under the service's 200 MB).
   assert.match(copy.upload.errors.tooLarge, new RegExp(`\\b${MAX_FILE_BYTES / 1e6} MB`));
+});
+
+test("staging tells testers about manual deletion and does not promise the production cleanup schedule", () => {
+  const sections = copy.privacySections(true);
+  const text = sections.flatMap(section => section.items).join(" ");
+  assert.match(text,/no automatic deletion schedule/);
+  assert.doesNotMatch(text,/six months|our database runs on Neon|PostHog/);
+  assert.equal(sections.at(-1)?.heading,"Removing a lesson");
+  assert.deepEqual(copy.privacySections(false),copy.privacy.sections);
 });

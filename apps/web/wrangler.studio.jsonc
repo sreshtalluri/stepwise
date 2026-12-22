@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "stepwise-studio",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-09-23",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "MOTION_API_URL": "https://sreshta-talluri-staging--stepwise-motion-web.us-east.modal.run"
+  },
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+    "run_worker_first": ["/sample/side-to-side.mp4"]
+  },
+  "observability": { "enabled": false }
+}

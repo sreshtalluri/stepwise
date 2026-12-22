@@ -11,7 +11,7 @@ Sets
 - ours: evaluation/labels/count_one.json (+ --extra-labels, same shape) and
   MEDIA_DIR/<clip>.mp4. The owner labelled count 1 on a constant grid
   (count_one_s, spc), so reference beats are that grid and reference
-  downbeats every 4th beat from count 1. ponytail: a constant grid is wrong
+  downbeats every 4th beat from count 1. A constant grid is wrong
   on drifting clips (solo-07 125->130 BPM, tiktok-44s two tempos); beat F
   there understates every model. Per-beat labels would fix it.
 - gtzan / ballroom: `<time> <bar position>` .beats files (GTZAN-rhythm,
@@ -221,18 +221,15 @@ def beat_this(ckpt: str, post: str):
 
 
 def ours_impl(wav: Path, downbeat_variant: str | None = None) -> dict:
-    """propose.py: one constant grid, downbeats every 4 counts from count 1.
-    `downbeat_variant` selects which checkpoints feed `_count_one`'s bar-phase
-    vote (propose.py's `_DOWNBEAT_VARIANTS`); None uses propose.py's own
-    default, so `ours` always tracks production, whatever that is."""
+    """Score the audible grid, including pickups and sustained tempo drift."""
+    from beat_detect import get_detector
+    from beat_detect.evaluate import playback
     from beat_detect.propose import propose_grid
 
-    kwargs = {} if downbeat_variant is None else {"downbeat_variant": downbeat_variant}
-    g = propose_grid(wav, **kwargs)
-    end = duration(wav)
-    k = np.arange(-int(g.count_one_s / g.seconds_per_count), int((end - g.count_one_s) / g.seconds_per_count) + 1)
-    beats = g.count_one_s + g.seconds_per_count * k
-    return {"beats": beats, "downbeats": beats[k % 4 == 0], "count_one": g.count_one_s, "bpm": g.bpm,
+    detector = get_detector(f"beat-this-bars-{downbeat_variant}" if downbeat_variant else None)
+    g = propose_grid(wav, detector=detector)
+    beats, downbeats = playback(g, duration(wav))
+    return {"beats": beats, "downbeats": downbeats, "count_one": g.playback_count_one_s, "bpm": g.bpm,
             "alternates": [a.label for a in g.alternates]}
 
 
@@ -322,13 +319,10 @@ for _c in ("final0", "final1", "final2", "small0", "small1", "small2"):
     MODELS[f"bt-{_c}"] = beat_this(_c, "minimal")
     MODELS[f"bt-{_c}-dbn"] = beat_this(_c, "dbn")
     MODELS[f"bt-{_c}-dbn70"] = beat_this(_c, "dbn70")
-# Ensemble variants for `ours`: same grid, more checkpoints feeding
-# `_count_one`'s downbeat-score average. Keep in sync with propose.py's
-# `_DOWNBEAT_VARIANTS` (every key, so one of these is always a named alias of
-# "ours" -- whichever is currently the default there -- which is intentional).
-# One name = one `--models` value, so a rerun of a given variant on the
-# owner's 11 clips is one command: see docs/research/downbeat-bench.md.
-for _v in ("final0+small0", "final2+small2", "final0+final2+small0+small2", "all6"):
+# Vary only the bar models. Leave both the pulse and the phrase pass fixed.
+from beat_detect.detectors import BAR_MODELS
+
+for _v in BAR_MODELS:
     MODELS[f"ours-{_v}"] = (lambda v: lambda w: ours_impl(w, v))(_v)
 
 CACHE: Path | None = None
@@ -336,7 +330,13 @@ CACHE: Path | None = None
 
 def cached(name: str, fn, wav: Path) -> dict:
     """Model output per (name, wav) as JSON, so slow models run once."""
-    f = CACHE / "est" / name / (wav.stem + ".json")
+    folder = CACHE / "est"
+    if name.startswith("ours"):
+        # Do not reuse the old constant-tempo estimates after an upgrade.
+        folder /= "studio-v1"
+        if name == "ours" or name.startswith("ours+"):
+            folder /= hashlib.sha256(os.getenv("STEPWISE_BEAT_DETECTOR", "").encode()).hexdigest()[:12]
+    f = folder / name / (wav.stem + ".json")
     if f.exists():
         return json.loads(f.read_text())
     r = fn(wav)

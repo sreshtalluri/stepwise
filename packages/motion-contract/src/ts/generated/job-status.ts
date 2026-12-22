@@ -68,6 +68,15 @@ export interface JobStatus {
       count_one_s: number;
       seconds_per_count: number;
       confidence: number;
+      count_one_confidence?: number;
+      phrase_contrast?: number;
+      /**
+       * The same local beat map used in the finished lesson, when real tempo variation was detected.
+       *
+       * @minItems 2
+       * @maxItems 4096
+       */
+      beat_times_s?: [number, number, ...number[]];
     };
     /**
      * Confidently-tracked dancers found by the detection pass. Its presence also means the detector's 2D keypoints are fetchable at GET /jobs/{job_id}/detections.

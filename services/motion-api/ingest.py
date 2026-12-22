@@ -1,4 +1,4 @@
-"""Paste a link, get a lesson: server-side fetch of a TikTok or YouTube URL.
+"""Paste a link, get a lesson: server-side fetch of a TikTok, YouTube or Instagram Reel URL.
 
 This is the MVP's front door -- "someone comes to the website, pastes a TikTok
 or YouTube link, and gets a lesson". `POST /clips` already takes a file; this
@@ -52,27 +52,23 @@ import subprocess
 import tempfile
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-# PRD section 5: one clip, <=60 s. This constant and
-# `tools/process_clip.extract_frames`'s `max_seconds` are one fact written
-# twice -- if the cap moves, both move, plus the copy in apps/web/lib/copy.ts
-# (DESIGN.md section 7h: a number in copy and a constant in code change in the
-# same commit).
-MAX_CLIP_SECONDS = 60.0
+from media import MAX_SECONDS as MAX_CLIP_SECONDS
 
-# Only two platforms, deliberately, and checked on the HOSTNAME before yt-dlp
-# is invoked at all. yt-dlp supports well over a thousand sites; being a
-# general-purpose downloader for anything a stranger pastes is a different
-# product with a different rights posture. The allowlist is the control that
-# keeps this one honest, and it is cheaper to audit than a blocklist.
+# Only public, individual video pages, checked before invoking a downloader.
 ALLOWED_HOSTS = frozenset({
     "tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com",
     "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be",
+    "instagram.com", "www.instagram.com",
 })
 
 # Checked again after extraction, against yt-dlp's own extractor name, because
 # a hostname is a claim about a URL and the extractor is a fact about what was
 # actually found. Lowercased: yt-dlp reports "TikTok" but "youtube".
-ALLOWED_EXTRACTORS = frozenset({"tiktok", "youtube"})
+ALLOWED_EXTRACTORS = frozenset({"tiktok", "youtube", "instagram"})
+_YTDLP = ["yt-dlp", "--ignore-config", "--no-plugin-dirs", "--no-playlist", "--no-warnings",
+          "--use-extractors", "TikTok,vm.tiktok,Youtube,YoutubeYtBe,Instagram",
+          "--playlist-end", "1", "--socket-timeout", "15", "--retries", "2"]
+_LINK_HELP = "Paste a public TikTok, YouTube video, Short or Instagram Reel."
 
 _PROBE_TIMEOUT_S = 60
 _DOWNLOAD_TIMEOUT_S = 300
@@ -131,7 +127,7 @@ def ytdlp_available() -> bool:
 _ERROR_PATTERNS: tuple[tuple[tuple[str, ...], str, str, bool], ...] = (
     # OBSERVED: `yt-dlp https://example.com/` -> "ERROR: Unsupported URL: ..."
     (("unsupported url",), "link_not_supported",
-     "That link does not point at a video we can open. Paste a TikTok or YouTube link.",
+     _LINK_HELP,
      False),
     # OBSERVED (from Modal): YouTube answers datacenter IPs with "Sign in to
     # confirm you're not a bot. Use --cookies-from-browser ...". That is
@@ -197,8 +193,36 @@ def classify_fetch_error(stderr: str) -> FetchRefused:
 # ---------------------------------------------------------------------------
 
 def _host_allowed(url: str) -> bool:
-    host = (urlparse(url).hostname or "").lower()
-    return host in ALLOWED_HOSTS
+    if not isinstance(url, str) or len(url) > 2048 or re.search(r"[\s\\\x00-\x1f]", url):
+        return False
+    try:
+        p = urlparse(url)
+        host = p.hostname
+        if (p.scheme not in {"http", "https"} or host not in ALLOWED_HOSTS
+                or p.username is not None or p.password is not None or p.port is not None):
+            return False
+    except ValueError:
+        return False
+    if host.endswith("instagram.com"):
+        return bool(re.fullmatch(r"/(?:(?!share/)[a-zA-Z0-9._]+/)?reels?/[a-zA-Z0-9_-]+/?", p.path)
+                    and not p.path.rstrip("/").endswith("/audio"))
+    if host.endswith("tiktok.com"):
+        if host in {"vm.tiktok.com", "vt.tiktok.com"}:
+            return bool(re.fullmatch(r"/[a-zA-Z0-9_-]+/?", p.path))
+        return bool(re.fullmatch(r"/(?:t/[a-zA-Z0-9_-]+|(?:@[\w.-]+|share)/video/\d+|embed/\d+)/?", p.path))
+    if host == "youtu.be":
+        return bool(re.fullmatch(r"/[a-zA-Z0-9_-]{11}/?", p.path))
+    return bool(re.fullmatch(r"/(?:shorts|watch|embed|live)/[a-zA-Z0-9_-]{11}/?", p.path)
+                or (p.path == "/watch" and any(k == "v" and re.fullmatch(r"[a-zA-Z0-9_-]+", v)
+                                               for k, v in parse_qsl(p.query))))
+
+
+def _video_url(url: str) -> str:
+    if not _host_allowed(url):
+        raise FetchRefused("link_not_supported", _LINK_HELP, False)
+    p = urlparse(url)
+    host = "www.tiktok.com" if p.hostname in ("tiktok.com", "m.tiktok.com") else p.hostname
+    return urlunparse(p._replace(scheme="https", netloc=host, fragment=""))
 
 
 def probe(url: str) -> dict:
@@ -211,11 +235,11 @@ def probe(url: str) -> dict:
     failure path, where there is nothing structured to read.
     """
     if not url or not url.strip():
-        raise FetchRefused("link_not_supported", "Paste a TikTok or YouTube link.", False)
+        raise FetchRefused("link_not_supported", _LINK_HELP, False)
     if not _host_allowed(url):
         raise FetchRefused(
             "link_not_supported",
-            "We can only open TikTok and YouTube links right now.",
+            _LINK_HELP,
             False)
     if not ytdlp_available():
         # Not the visitor's fault and not their problem to solve, so this is
@@ -226,8 +250,7 @@ def probe(url: str) -> dict:
 
     try:
         proc = subprocess.run(
-            ["yt-dlp", "--skip-download", "--dump-single-json", "--no-warnings",
-             "--no-playlist", "--", url],
+            [*_YTDLP, "--skip-download", "--dump-single-json", "--", _video_url(url)],
             capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S,
         )
     except subprocess.SubprocessError:
@@ -249,9 +272,10 @@ def check_info(info: dict) -> None:
     Ordered cheapest-to-explain first. Each one is a fact read off the
     metadata, never an inference.
     """
-    if (info.get("extractor") or "").lower() not in ALLOWED_EXTRACTORS:
+    if (not isinstance(info, dict) or (info.get("extractor") or "").lower() not in ALLOWED_EXTRACTORS
+            or info.get("_type") in {"playlist", "multi_video"} or not info.get("id")):
         raise FetchRefused("link_not_supported",
-                           "We can only open TikTok and YouTube links right now.", False)
+                           _LINK_HELP, False)
 
     # yt-dlp's documented values: is_live, is_upcoming, post_live, was_live,
     # not_live. A finished stream (`was_live`) is an ordinary video; the other
@@ -262,20 +286,11 @@ def check_info(info: dict) -> None:
                            False)
 
     duration = info.get("duration")
-    if isinstance(duration, (int, float)) and duration > MAX_CLIP_SECONDS:
-        # OPEN-DECISIONS.md D9 is still open -- refuse, offer a trimmer, or
-        # trim silently. This refuses, and says what to do next rather than
-        # what we will not do (DESIGN.md section 11). It does NOT trim: a
-        # silent trim would hand back a lesson for a different dance than the
-        # one that was pasted.
-        #
-        # yt-dlp reports duration as whole seconds, so a 60.4 s clip reports 60
-        # and passes here. The pipeline's own cap catches it; the gate is a
-        # cheap refusal for the 10-minute case, not a precise boundary.
+    if isinstance(duration, (int, float)) and duration > MAX_CLIP_SECONDS + 0.05:
         raise FetchRefused(
             "clip_too_long",
-            f"That video is {int(duration)} seconds. Up to 60 works -- "
-            "trim it to the part you want to learn and upload that.",
+            f"That video is {int(duration)} seconds. Up to three minutes works. "
+            "Trim it to the part you want to learn and upload that.",
             False)
 
 
@@ -292,7 +307,7 @@ def source_key(info: dict) -> str:
     return f"{(info.get('extractor') or '').lower()}:{info.get('id') or ''}"
 
 
-_HOST_NAMES = {"tiktok": "TikTok", "youtube": "YouTube"}
+_HOST_NAMES = {"tiktok": "TikTok", "youtube": "YouTube", "instagram": "Instagram"}
 
 
 def credit(info: dict, pasted_url: str) -> dict:
@@ -313,15 +328,17 @@ def credit(info: dict, pasted_url: str) -> dict:
     uploader = info.get("uploader") or ""
     if uploader_id.startswith("@"):
         creator = uploader_id
+    elif extractor == "instagram" and uploader_id:
+        creator = f"@{uploader_id}"
     elif extractor == "tiktok" and uploader:
         creator = f"@{uploader}"
     else:
         creator = uploader or None
     url = info.get("webpage_url") or ""
-    # The link goes on the page, so it has to be one of the two hosts we fetch
+    # The link goes on the page, so it has to be one of the hosts we fetch
     # from; the pasted URL already passed that check.
     out = {"url": clean_url(url if _host_allowed(url) else pasted_url),
-           "host": _HOST_NAMES.get(extractor, extractor), "creator": creator}
+           "host": _HOST_NAMES.get(extractor, extractor), "creator": _tidy(creator)}
     choreo = choreo_credit(info.get("description") or info.get("title") or "")
     if choreo:
         out["choreo"] = choreo
@@ -432,12 +449,11 @@ def download(url: str, dest_path: str) -> None:
     # a silent "downloaded nothing" when the merge produces .mkv.
     try:
         proc = subprocess.run(
-            ["yt-dlp",
+            [*_YTDLP, "--max-filesize", "500M",
              "-f", "bv*+ba/b", "-S", "vcodec:h264,res:1080",
              "--merge-output-format", "mp4",
-             "--no-playlist", "--no-warnings",
              "-o", os.path.join(out_dir, "clip.%(ext)s"),
-             "--", url],
+             "--", _video_url(url)],
             capture_output=True, text=True, timeout=_DOWNLOAD_TIMEOUT_S,
         )
         if proc.returncode != 0:
@@ -448,6 +464,8 @@ def download(url: str, dest_path: str) -> None:
             # yt-dlp said it succeeded and did not leave exactly one file. We
             # do not know why, so we do not say why.
             raise FetchRefused(*_UNCLASSIFIED)
+        if os.path.getsize(files[0]) > 500 * 1024 * 1024:
+            raise FetchRefused("file_too_large", "Choose a video under 500 MB.", False)
         shutil.move(files[0], dest_path)
     except subprocess.SubprocessError:
         raise FetchRefused("fetch_failed",

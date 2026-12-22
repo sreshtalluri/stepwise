@@ -147,6 +147,21 @@ def test_old_salts_are_deleted(pg):
 
 
 @needs_pg
+def test_utc_caps_ignore_time_zone_around_midnight(pg, monkeypatch):
+    import datetime as dt
+    monkeypatch.setenv("POSTHOG_KEY", "test")
+    monkeypatch.setenv("POSTHOG_DAILY_CAP", "1")
+    monkeypatch.setattr(analytics, "_today", lambda: dt.date(2026, 3, 8))
+    with pg.transaction():
+        pg.execute("SET LOCAL TIME ZONE 'America/Los_Angeles'")
+        for ts in ("2026-03-07 23:59:59+00", "2026-03-08 00:00:01+00"):
+            pg.execute("INSERT INTO events (occurred_at, name) VALUES (%s, 'tap_on_one')", (ts,))
+        assert analytics._posthog_ok(pg)
+        pg.execute("INSERT INTO events (occurred_at, name) VALUES ('2026-03-08 01:30:00+00', 'tap_on_one')")
+        assert not analytics._posthog_ok(pg)
+
+
+@needs_pg
 def test_per_visitor_daily_cap(pg, monkeypatch):
     monkeypatch.setenv("STEPWISE_EVENTS_PER_DAY", "3")
     assert analytics.ingest(_body(*[{"name": "tap_on_one"}] * 5), UA, "1.1.1.1") == 3

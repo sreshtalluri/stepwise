@@ -5,9 +5,8 @@ import type { MotionResult } from "./motion";
  *
  * Development only. Their "videos" are generated colour-bar test cards with
  * moving shapes, which on the public site read as a broken page, not an
- * example. In a production build this is empty: no Examples list, no
- * prerendered fixture routes, and /lesson/good-lesson is treated as an unknown
- * job id. NEXT_PUBLIC_SHOW_EXAMPLES=1 turns them back on for a preview build.
+ * example. Production includes only the authored, musical sample.
+ * NEXT_PUBLIC_SHOW_EXAMPLES=1 also makes fixture routes available.
  */
 const EXAMPLES_ENABLED =
   process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_SHOW_EXAMPLES === "1";
@@ -32,7 +31,11 @@ const FIXTURES: Record<string, { title: string }> = {
   "landscape-lesson": { title: "Landscape 16:9 — two dancers, a wide shot" },
 };
 
-export const LESSONS: Record<string, { title: string }> = EXAMPLES_ENABLED ? FIXTURES : {};
+export const SAMPLE_ID = "side-to-side";
+export const LESSONS: Record<string, { title: string }> = {
+  [SAMPLE_ID]: {title: "Side to side"},
+  ...(EXAMPLES_ENABLED ? FIXTURES : {}),
+};
 
 /**
  * The job id out of a pasted lesson or processing link ("…/lesson/job_abc",
@@ -41,7 +44,8 @@ export const LESSONS: Record<string, { title: string }> = EXAMPLES_ENABLED ? FIX
 export function lessonIdFromLink(text: string): string | null {
   const m = text.trim().match(/\/(?:lesson|job)\/([^/?#\s]+)/);
   if (!m) return null;
-  const id = decodeURIComponent(m[1]);
+  let id: string;
+  try { id = decodeURIComponent(m[1]); } catch { return null; }
   return Object.hasOwn(LESSONS, id) ? null : id;
 }
 
@@ -88,13 +92,14 @@ export interface LessonSource {
 export function lessonSource(id: string): LessonSource {
   // hasOwn, not LESSONS[id]: "constructor" is a job id, not Object's prototype.
   if (Object.hasOwn(LESSONS, id)) {
+    const folder = id === SAMPLE_ID ? "sample" : "fixtures";
     return {
       title: LESSONS[id].title,
-      docUrl: `/fixtures/${id}.json`,
+      docUrl: `/${folder}/${id}.json`,
       creditUrl: null,
-      videoUrl: `/fixtures/${id}.mp4`,
+      videoUrl: `/${folder}/${id}.mp4`,
       audioUrl: null,
-      glbUrls: (doc) => doc.persons.map((p) => `/fixtures/${id}.${p.person_id}.glb`),
+      glbUrls: (doc) => doc.persons.map((p) => `/${folder}/${id}.${p.person_id}.glb`),
     };
   }
   const job = encodeURIComponent(id);
