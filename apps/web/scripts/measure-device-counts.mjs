@@ -1,4 +1,4 @@
-// Run from apps/web with: node --import tsx scripts/measure-device-counts.mjs [--cuts]
+// From apps/web: node --import tsx scripts/measure-device-counts.mjs [--cuts] [--excerpts]
 // Only aggregate scores are printed. The labelled audio stays local and in memory.
 import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -67,6 +67,7 @@ async function main() {
     const model = detector(session);
     const full = { quick: totals(), model: totals() };
     const cut = { quick: totals(), model: totals() };
+    const excerpts = { quick: totals(), model: totals() };
     async function measure(summary, audio, label, start) {
       recordScore(summary.quick, estimatePulse(audio, sampleRate), label, start);
       const result = await detectCounts(deviceMel(audio, sampleRate), model);
@@ -85,9 +86,18 @@ async function main() {
           await measure(cut, recut, label, start);
         }
       }
+      if (process.argv.includes("--excerpts")) {
+        // The same wall-clock cuts for every recording, independent of the labels.
+        for (const seconds of [.33, 2.755, 5.42, 6.97, 8.18, 9.614]) {
+          const start = Math.round(seconds * sampleRate);
+          const excerpt = audio.subarray(start, start + sampleRate * 16);
+          if (excerpt.length >= sampleRate * label.spc * 8) await measure(excerpts, excerpt, label, start);
+        }
+      }
     }
     console.log("Full recordings", JSON.stringify(full));
     if (process.argv.includes("--cuts")) console.log("Recuts (related samples)", JSON.stringify(cut));
+    if (process.argv.includes("--excerpts")) console.log("Excerpts (related samples)", JSON.stringify(excerpts));
   } finally {
     await session.release();
   }

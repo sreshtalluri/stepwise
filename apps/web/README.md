@@ -38,16 +38,16 @@ To replace the model, adapt `lib/deviceModel.ts` to return two 50 Hz logit
 tracks and change the pinned asset in `scripts/build-device-counts.mjs`
 and its URL in `lib/deviceDetector.worker.ts`. If the model needs different
 features, update `lib/deviceMel.ts`. The grid fitter and the choice of
-1 versus 5 live in `lib/devicePulse.ts`. Bump the timing cache version in
-`lib/deviceTiming.ts` and its cleanup entry in `lib/myLessons.ts` when a
-different estimate should replace saved suggestions. Keep human edits intact.
+1 versus 5 live in `lib/devicePulse.ts`. Bump the revision in
+`lib/deviceTiming.ts` when a different estimate should replace saved
+suggestions. Keep human edits intact.
 
 With permission to use the matching local recordings in `~/.stepwise-clips`,
 compare tempo, bar and eight against the project's existing labels. This
 requires ffmpeg and generated detector assets. The script prints aggregates.
 
 ```sh
-node --import tsx scripts/measure-device-counts.mjs --cuts
+node --import tsx scripts/measure-device-counts.mjs --cuts --excerpts
 STUDIO_DEVICE_COUNTS=1 STUDIO_PROFILES=desktop,phone,android npm run test:browser
 ```
 

@@ -36,7 +36,7 @@ test("local refinement round-trips only numeric timing and rederives display fie
   const raw = values.get("stepwise.device-timing.v1.local-video-a");
   assert.ok(raw);
   assert.deepEqual(Object.keys(JSON.parse(raw)).sort(), [
-    "beat_times_s", "confidence", "count_one_confidence", "count_one_s", "phrase_contrast", "seconds_per_count",
+    "beat_times_s", "confidence", "count_one_confidence", "count_one_s", "phrase_contrast", "revision", "seconds_per_count",
   ]);
   assert.equal(raw.includes("temporary message"), false);
   assert.equal(raw.includes("song"), false);
@@ -73,12 +73,15 @@ test("quick estimates and owner or remote IDs are not persisted", () => {
 test("corrupt and invalid timing entries are ignored", () => {
   const { values } = storage();
   values.set("stepwise.device-timing.v1.local-bad-json", "{");
-  values.set("stepwise.device-timing.v1.local-bad-value", JSON.stringify({
-    count_one_s: 1, seconds_per_count: 0, confidence: 0.5,
-    count_one_confidence: 0.5, phrase_contrast: 0.5,
-  }));
   assert.equal(loadDeviceTiming("local-bad-json", 12), undefined);
-  assert.equal(loadDeviceTiming("local-bad-value", 12), undefined);
+  const id = "local-bad-value";
+  const key = "stepwise.device-timing.v1." + id;
+  saveDeviceTiming(id, refined);
+  const data = JSON.parse(values.get(key)!);
+  for (const change of [{ revision: 1 }, { seconds_per_count: 0 }, { beat_times_s: [1, .2] }]) {
+    values.set(key, JSON.stringify({ ...data, ...change }));
+    assert.equal(loadDeviceTiming(id, 12), undefined);
+  }
 });
 
 test("blocked storage does not break saving or loading", () => {

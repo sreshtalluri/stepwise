@@ -4,18 +4,33 @@ const sourceRate = 44100;
 const accessUnit = 2048;
 const editRemainder = 962;
 const decoderSkip = 4224;
+const priming = decoderSkip + editRemainder;
 const frameTolerance = 2;
 
 type Box = { type: string; start: number; end: number };
 
-export type LocalAacTiming = {
-  delaySamples(decodedFrames: number, outputRate: number): number;
-  restoreStart(copy: ArrayBuffer, outputRate: number): number;
+type Correction = {
+  // Positive adds silence at the beginning, negative drops extra samples.
+  delay: number;
+  recovery?: {
+    prepare(copy: ArrayBuffer): boolean;
+    expectedFrames: number;
+    offset: number;
+    delay: number;
+  };
 };
+type LocalAacTiming = (decodedFrames: number, outputRate: number) => Correction;
 
 /** Only use a second decode when the overlapping audio agrees at the
  * predicted sample. Compare the first two seconds at a bounded cost. */
-export function sameAacTimeline(first: Float32Array, retry: Float32Array, offset: number, rate: number) {
+export function sameAacTimeline(first: Float32Array, retry: Float32Array,
+  recovery: NonNullable<Correction["recovery"]>, rate: number) {
+  if (Math.abs(retry.length - recovery.expectedFrames) > frameTolerance) return false;
+  // Resampling before or after rounding an edit can move the overlap by one sample.
+  return [0, -1, 1].some(delta => matchesAt(first, retry, recovery.offset + delta, rate));
+}
+
+function matchesAt(first: Float32Array, retry: Float32Array, offset: number, rate: number) {
   if (offset <= 0 || retry.length < first.length) return false;
   const length = Math.min(2 * rate, first.length, retry.length - offset);
   let left = 0, right = 0, both = 0;
@@ -76,11 +91,14 @@ export function localAacTiming(bytes: ArrayBuffer): LocalAacTiming | null {
     const mdhd = one(media, "mdhd");
     if (!full(mdhd, 24) || u32(mdhd.start + 12) !== sourceRate) return null;
     const duration = u32(mdhd.start + 16);
-    const edit = one(children(one(track, "edts")), "elst");
+    const edits = one(track, "edts");
+    const list = children(edits);
+    if (list.length !== 1) return null;
+    const edit = one(list, "elst");
     if (!full(edit, 20) || u32(edit.start + 4) !== 1 || u32(edit.start + 16) !== 0x10000) return null;
     const editTime = view.getInt32(edit.start + 12);
     const nominalFrames = Math.round(u32(edit.start + 8) * sourceRate / 1000);
-    if (nominalFrames <= 0 || editTime <= 0 || editTime % accessUnit !== editRemainder) return null;
+    if (nominalFrames <= 0 || ![5058, 7106].includes(editTime)) return null;
     // The movie timescale rounds the audio edit to milliseconds.
     if (Math.abs(nominalFrames - duration) > Math.ceil(sourceRate / 1000)) return null;
 
@@ -129,31 +147,45 @@ export function localAacTiming(bytes: ArrayBuffer): LocalAacTiming | null {
           !full(sbgp, 20) || u32(sbgp.start + 4) !== 0x726f6c6c || u32(sbgp.start + 8) !== 1 ||
           u32(sbgp.start + 12) !== sampleCount || u32(sbgp.start + 16) !== 1) return null;
     }
-    const expectedFrames = sampleCount * accessUnit - editTime - (hasRoll ? Math.max(0, duration - nominalFrames) : decoderSkip);
-    const delay = editRemainder + (hasRoll ? 0 : decoderSkip);
-    if (expectedFrames <= 0) return null;
+    const packets = sampleCount * accessUnit;
+    const earlyFrames = packets - editTime - (hasRoll ? Math.max(0, duration - nominalFrames) : decoderSkip);
+    if (earlyFrames <= 0) return null;
     const length = bytes.byteLength;
-    const position = edit.start + 12;
-    return {
-      delaySamples(decodedFrames, outputRate) {
-        if (!Number.isInteger(decodedFrames) || decodedFrames <= 0 || (outputRate !== 44100 && outputRate !== 48000)) return 0;
-        const scale = outputRate / sourceRate;
-        // Correctly edited PCM can differ from the nominal length by a movie
-        // tick. Prefer it whenever the two signatures would be ambiguous.
-        if (Math.abs(decodedFrames - Math.round(nominalFrames * scale)) <= Math.ceil(outputRate / 1000) + frameTolerance) return 0;
-        if (Math.abs(decodedFrames - Math.round(expectedFrames * scale)) > frameTolerance) return 0;
-        return Math.round(delay * scale);
-      },
-      // On a *fresh copy* reduce the one audio edit by the amount already
-      // skipped by this decoder. Never modify the selected File or video.
-      restoreStart(copy, outputRate) {
-        if (copy.byteLength !== length || (outputRate !== 44100 && outputRate !== 48000)) return 0;
-        const header = new DataView(copy);
-        if (header.getInt32(position) !== editTime) return 0;
-        const extra = Math.min(editTime, delay);
-        header.setInt32(position, editTime - extra);
-        return Math.round(extra * outputRate / sourceRate);
-      },
+    return (frames, rate) => {
+      const unchanged = { delay: 0 };
+      if (!Number.isInteger(frames) || frames <= 0 || (rate !== 44100 && rate !== 48000)) return unchanged;
+      const scale = (n: number) => Math.round(n * rate / sourceRate);
+      const matches = (n: number) => Math.abs(frames - scale(n)) <= frameTolerance;
+      const nominal = Math.abs(frames - scale(nominalFrames)) <= Math.ceil(rate / 1000) + frameTolerance;
+      const uneditedDelay = scale(priming - editTime);
+      // On iOS some decodes skip codec priming alone and ignore the edit.
+      // A 7106-sample edit then leaves 1920 extra samples at the beginning.
+      if (!hasRoll && !nominal && matches(packets - decoderSkip)) return { delay: uneditedDelay };
+
+      // macOS can skip both the edit and priming. With a roll group, iOS
+      // can return the nominal length while still dropping the first 962
+      // samples. For this ambiguous case require *both* a second length
+      // signature and a waveform match, leaving ordinary decodes unchanged.
+      const ambiguous = hasRoll && matches(nominalFrames);
+      if (!ambiguous && (nominal || !matches(earlyFrames))) return unchanged;
+      const early = hasRoll ? editRemainder : priming;
+      return {
+        delay: ambiguous ? 0 : scale(early),
+        recovery: {
+          expectedFrames: scale(packets - (ambiguous ? decoderSkip : editTime)),
+          offset: scale(early - (priming - editTime)),
+          delay: uneditedDelay,
+          prepare(copy) {
+            if (copy.byteLength !== length) return false;
+            const header = new DataView(copy);
+            if (header.getInt32(edit.start + 12) !== editTime || header.getUint32(edits.start - 4) !== 0x65647473) return false;
+            // Mark this single audio edit container as unused on a fresh
+            // in-memory copy. All offsets and the original file stay intact.
+            header.setUint32(edits.start - 4, 0x66726565); // free
+            return true;
+          },
+        },
+      };
     };
   } catch {
     return null;

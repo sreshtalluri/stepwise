@@ -640,9 +640,14 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
         assert.equal(await page.locator(".im-preview video").evaluate((v) => v.muted), true);
         await page.waitForFunction(() => document.querySelector(".im-preview audio")?.currentTime > .1);
       }
-      await press("Pause preview");
+      // Start practice directly from a playing preview with separate music.
+      // A detached audio element can keep playing after the video has gone.
+      if (!song) await press("Pause preview");
+      await page.evaluate(() => { window.oldPreview = [...document.querySelectorAll(".im-preview :is(video,audio)")]; });
       await press("Practice on this device");
       await ready(page);
+      assert.equal(await page.evaluate(() => window.oldPreview.length), song ? 2 : 1);
+      assert.ok(await page.evaluate(() => window.oldPreview.every(el => el.paused && !el.getAttribute("src"))));
       await page.waitForFunction(() => !document.querySelector(".st-job")?.textContent.includes("Listening"));
       await press("Play");
       await page.waitForFunction(() => {

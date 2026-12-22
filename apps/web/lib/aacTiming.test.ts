@@ -70,55 +70,78 @@ test("requires the ungrouped high-efficiency AAC decoder length before adding pr
   const expected = 703 * 2048 - 5058 - 4224;
   const nominal = Math.round(32530 * rate / 1000);
   for (const outputRate of [44100, 48000]) {
-    assert.equal(timing.delaySamples(scaled(expected, outputRate), outputRate), scaled(5186, outputRate));
-    assert.equal(timing.delaySamples(scaled(expected, outputRate) + 2, outputRate), scaled(5186, outputRate));
-    assert.equal(timing.delaySamples(scaled(expected, outputRate) + 3, outputRate), 0);
-    assert.equal(timing.delaySamples(scaled(nominal, outputRate), outputRate), 0);
-    assert.equal(timing.delaySamples(scaled(1434560, outputRate), outputRate), 0);
+    assert.equal(timing(scaled(expected, outputRate), outputRate).delay, scaled(5186, outputRate));
+    assert.equal(timing(scaled(expected, outputRate) + 2, outputRate).delay, scaled(5186, outputRate));
+    assert.equal(timing(scaled(expected, outputRate) + 3, outputRate).delay, 0);
+    assert.equal(timing(scaled(nominal, outputRate), outputRate).delay, 0);
+    assert.equal(timing(scaled(1434560, outputRate), outputRate).delay, 0);
   }
-  assert.equal(timing.delaySamples(expected, 32000), 0);
+  assert.equal(timing(expected, 32000).delay, 0);
 });
 
 test("explicit roll uses the measured remainder alone", () => {
   const timing = localAacTiming(fixture({ roll: true }));
   assert.ok(timing);
   for (const outputRate of [44100, 48000]) {
-    assert.equal(timing.delaySamples(scaled(869425, outputRate), outputRate), scaled(962, outputRate));
-    assert.equal(timing.delaySamples(scaled(869299, outputRate), outputRate), 0);
+    assert.equal(timing(scaled(869425, outputRate), outputRate).delay, scaled(962, outputRate));
+    assert.equal(timing(scaled(869299, outputRate), outputRate).delay, 0);
   }
 });
 
-test("recovery shortens just the audio edit and reports the part it can recover", () => {
-  for (const [roll, removable, value] of [[false, 5058, 0], [true, 962, 6144]] as const) {
-    const file = fixture({ roll });
-    const timing = localAacTiming(file)!;
-    const position = Buffer.from(file).indexOf("elst") + 16;
-    const copy = file.slice(0);
-    assert.equal(timing.restoreStart(copy, 48000), scaled(removable, 48000));
-    const expected = file.slice(0);
-    new DataView(expected).setInt32(position, value);
-    assert.deepEqual(copy, expected);
-    assert.equal(timing.restoreStart(copy, 48000), 0, "do not apply an edit twice");
-    assert.equal(timing.restoreStart(new ArrayBuffer(0), 44100), 0);
-    assert.equal(timing.restoreStart(file, 32000), 0);
+test("iPhone packet-only decodes can start late or early, without changing ordinary lengths", () => {
+  const packets = 703 * 2048;
+  for (const editTime of [5058, 7106]) {
+    const duration = packets - 126 - editTime;
+    const timing = localAacTiming(fixture({ editTime, editMs: Math.round(duration * 1000 / rate) }))!;
+    for (const outputRate of [44100, 48000]) {
+      const size = scaled(packets - 4224, outputRate);
+      assert.deepEqual(timing(size - 1, outputRate), { delay: scaled(5186 - editTime, outputRate) });
+      assert.deepEqual(timing(scaled(duration, outputRate), outputRate), { delay: 0 });
+      assert.deepEqual(timing(size + 3, outputRate), { delay: 0 });
+    }
   }
 });
 
-test("accept the recovered prefix only when the overlap lines up", () => {
-  const samples = Float32Array.from({ length: 50000 }, (_, i) => Math.sin(i*i*.01));
-  const trimmed = samples.subarray(5186);
-  assert.equal(sameAacTimeline(trimmed, samples, 5186, 44100), true);
-  assert.equal(sameAacTimeline(trimmed, samples, 5185, 44100), false);
-  assert.equal(sameAacTimeline(trimmed, samples.subarray(11000), 5186, 44100), false);
-  samples.fill(0);
-  assert.equal(sameAacTimeline(trimmed, samples, 5186, 44100), false);
+test("recovery removes only the edit container on a fresh copy", () => {
+  const file = fixture();
+  const timing = localAacTiming(file)!;
+  const recovery = timing(703 * 2048 - 5058 - 4224, rate).recovery!;
+  const position = Buffer.from(file).indexOf("edts");
+  const copy = file.slice(0);
+  assert.ok(recovery.prepare(copy));
+  const expected = file.slice(0);
+  new DataView(expected).setUint32(position, 0x66726565);
+  assert.deepEqual(copy, expected);
+  assert.equal(recovery.prepare(copy), false, "do not remove the edit twice");
+  assert.equal(recovery.prepare(new ArrayBuffer(0)), false);
+  assert.equal(recovery.offset, 5058);
+  assert.equal(recovery.delay, 128);
+  assert.equal(recovery.expectedFrames, 1434686);
+});
+
+test("an ambiguous roll needs a second length signature and a waveform match", () => {
+  const timing = localAacTiming(fixture({ roll: true }))!;
+  for (const [sr, length, retryLength, overlap] of [[44100, 869298, 872320, 2882], [48000, 946174, 949463, 3136]]) {
+    const { delay, recovery } = timing(length, sr);
+    assert.equal(delay, 0);
+    assert.ok(recovery);
+    assert.equal(recovery.delay, scaled(-1920, sr));
+    const retry = new Float32Array(retryLength);
+    const first = new Float32Array(length);
+    for (let i = 0; i < sr; i++) retry[overlap + i] = first[i] = Math.sin(i*i*.01);
+    assert.equal(sameAacTimeline(first, retry, recovery, sr), true);
+    assert.equal(sameAacTimeline(first, retry.subarray(10), recovery, sr), false);
+    assert.equal(sameAacTimeline(first.subarray(8), retry, recovery, sr), false);
+    first.fill(0);
+    assert.equal(sameAacTimeline(first, retry, recovery, sr), false);
+  }
 });
 
 test("overlapping correctly edited and roll decoder lengths produce no delay", () => {
   const timing = localAacTiming(fixture({ roll: true, lastDelta: 2047, editMs: 19715 }));
   assert.ok(timing);
   const nominal = Math.round(19715 * rate / 1000);
-  assert.equal(timing.delaySamples(nominal + 1, rate), 0);
+  assert.equal(timing(nominal + 1, rate).delay, 0);
 });
 
 test("unsupported formats, edits, versions and tables have no timing evidence", () => {

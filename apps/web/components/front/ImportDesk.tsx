@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, Check, ChevronRight, Clapperboard, FileVideo, Link2, LoaderCircle, Music2, Pause, Play, Upload, X } from "lucide-react";
@@ -61,6 +61,21 @@ function Preview({ src, song, offset, duration }: { src: string; song: string; o
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [issue, setIssue] = useState(false);
+  // Release both players before the parent revokes the preview URLs. A
+  // detached song can otherwise carry on playing over the new lesson.
+  useLayoutEffect(() => {
+    const video = clip.current, audio = track.current;
+    if (video) video.src = frameSource(src);
+    if (audio) audio.src = song;
+    return () => {
+      for (const media of [video, audio]) {
+        if (!media) continue;
+        media.pause();
+        media.removeAttribute("src");
+        media.load();
+      }
+    };
+  }, [src, song]);
   useEffect(() => {
     const video = clip.current, audio = track.current;
     if (!video || !audio || !song) return;
@@ -110,10 +125,10 @@ function Preview({ src, song, offset, duration }: { src: string; song: string; o
     void video.play().catch(() => setIssue(true));
   }
   return <div className="im-preview">
-    <video src={frameSource(src)} muted={!!song} ref={clip} playsInline preload="metadata" aria-label="Selected clip"
+    <video muted={!!song} ref={clip} playsInline preload="metadata" aria-label="Selected clip"
       onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
       onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}/>
-    {song && <audio ref={track} src={song} preload="metadata"/>}
+    {song && <audio ref={track} preload="metadata"/>}
     <div>
       <button type="button" aria-label={playing ? "Pause preview" : "Play preview"} onClick={toggle}>
         {playing ? <Pause size={17} fill="currentColor"/> : <Play size={17} fill="currentColor"/>}

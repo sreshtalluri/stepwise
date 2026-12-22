@@ -183,26 +183,27 @@ function decode(ctx: AudioContext, urls: readonly string[]): Promise<Float32Arra
         const decodeBuffer = (data: ArrayBuffer) => new Promise<AudioBuffer>((ok, fail) => ctx.decodeAudioData(data, ok, fail));
         const size = bytes.byteLength;
         let buf = await decodeBuffer(bytes);
-        let delay = timing?.delaySamples(buf.length, buf.sampleRate) ?? 0;
+        const correction = timing?.(buf.length, buf.sampleRate);
+        const recovery = correction?.recovery;
+        let delay = correction?.delay ?? 0;
         // Recover the attack on a clip that starts right on the beat. Bound
         // the additional allocation like the local file path in /practice.
-        if (delay && timing && size + buf.length * buf.numberOfChannels * 4 <= 64*1024*1024) {
+        if (recovery && size + buf.length * buf.numberOfChannels * 4 <= 64*1024*1024) {
           try {
             const copy = await (await fetch(urls[0])).arrayBuffer();
-            const extra = timing.restoreStart(copy, buf.sampleRate);
-            if (extra > 0 && extra <= delay) {
+            if (recovery.prepare(copy)) {
               const retry = await decodeBuffer(copy);
               if (retry.numberOfChannels === buf.numberOfChannels && retry.sampleRate === buf.sampleRate &&
-                  sameAacTimeline(buf.getChannelData(0), retry.getChannelData(0), extra, buf.sampleRate)) {
+                  sameAacTimeline(buf.getChannelData(0), retry.getChannelData(0), recovery, buf.sampleRate)) {
                 buf = retry;
-                delay -= extra;
+                delay = recovery.delay;
               }
             }
           } catch { /* Keep the first decode and pad any missing beginning. */ }
         }
         const channel = (i: number) => {
           const samples = buf.getChannelData(i);
-          if (!delay) return samples;
+          if (delay <= 0) return samples.subarray(-delay);
           const aligned = new Float32Array(samples.length + delay);
           aligned.set(samples, delay);
           return aligned;
