@@ -19,6 +19,10 @@ const EMAIL = /[\w.+-]+@[\w-]+\.[\w.-]+/g;
 const HANDLE = /(?<![\w/])@[\w.]{2,}/g;
 
 export function scrubText(s: string, ownOrigin?: string): string {
+  // History breadcrumbs use relative paths in both `from` and `to`.
+  // A protocol-relative URL can point off site, even if it starts with /.
+  if (s.startsWith("//")) return "[url]";
+  if (s.startsWith("/") || s.startsWith("./") || s.startsWith("../")) s = s.split(/[?#]/, 1)[0];
   return s
     .replace(URL_WITH_SCHEME, (u) =>
       ownOrigin && (u === ownOrigin || u.startsWith(ownOrigin + "/"))
