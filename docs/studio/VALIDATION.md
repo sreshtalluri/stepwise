@@ -20,6 +20,25 @@ The 32 starts are **related samples from four recordings**. Three labels were op
 
 The second pass looks for evidence that a bar begins a pair, following the idea in [Beyond the Beats](https://zenodo.org/records/17502539). It improved agreement from 22 to 26 eights on the 32 starts. Keep the default final0 and small0 combination for this trial. To compare a replacement, follow the [detector integration guide](../../packages/beat-detect/README.md). The adapter accepts new pulse, downbeat and phrase evidence. Saving a learner's correction takes priority. Use **Counts and timing** to swap 1 and 5, tap a tempo or select an exact start.
 
+### On-device practice
+
+The first estimate is available without a model download. **Refine counts on device** requests about 25 MB of code and weights from the preview site. It runs [Beat This!](https://github.com/CPJKU/beat_this) small0 in a worker. A separate pass compares alternating bars. When evidence is weak, consistent preferences and repeated bright accents can guide the initial choice while **Check 1** stays visible. The learner can swap 1 and 5. Manual edits take priority even if a result arrives during editing.
+
+| Local audio | Estimate | Tempo | Bar | Eight |
+|---|---|---:|---:|---:|
+| Four complete clips | Quick | 4/4 | 1/4 | 1/4 |
+| Same clips | Refined | 4/4 | 4/4 | 4/4 |
+| 32 starts relative to the labelled eight | Quick | 32/32 | 8/32 | 4/32 |
+| Same starts | Refined | 32/32 | 32/32 | 31/32 |
+| 24 excerpts at fixed times, up to 16 s | Quick | 24/24 | 7/24 | 4/24 |
+| Same excerpts | Refined | 24/24 | 21/24 | 20/24 |
+
+These are development checks from the **same four recordings**. The labelled starts helped inform the changes. Six additional start times were applied to every recording without using the grid. The one miss among the 32 label-relative starts was four beats off. Do not rank this model against the cloud pipeline from these numbers. The local comparison uses the first channel at 44.1 kHz, a different input and fitter. Reproduce with [the local benchmark](../../apps/web/README.md#on-device-counts).
+
+On `8c95629`, I chose the original duet from Files in Safari on an iPhone 17 Pro simulator. It returned 120.1 BPM and 1.12 s after refinement. The WebKit touch profile and Chromium on an H.264 copy also returned 1.12 s. Browser traces showed no media upload. Model requests began only after tapping the option. Reopening the file reused the timing without downloading the model. A separate three-minute loop of the example completed refinement on the two phone profiles in about 12 seconds on the development Mac. Physical phone speeds will vary.
+
+The correction for local HE-AAC is restricted to observed packet tables, edits and decoded lengths. The iOS simulator placed the original duet's audio 43.5 ms late. Desktop WebKit placed it 117.6 ms early. After correction, cross-correlation against ffmpeg was within a single sample on four original files and an AAC-LC control, in both WebKit environments and Chromium at 44.1 and 48 kHz. The Chromium and control clocks were unchanged. Where feasible, a second decode recovers a missing attack from a temporary copy. If recovery fails or would exceed the memory limit, playback uses the first decode and pads any measured gap with silence. The correction only touches local media. Cloud lessons keep using their own audio.
+
 ### Independent timing check
 
 [BabySlakh by Manilow et al.](https://zenodo.org/records/4603844) provides audio and MIDI under CC BY 4.0. Eight mixes had constant tempo and explicit 4/4 starting at zero. For each mix, test three 24-second excerpts, then repeat with a controlled tempo change. One-to-one matches within 70 ms give the following pooled F1 scores. MIDI supplies bar positions but does not label a choreographer's eight.
@@ -59,7 +78,7 @@ These runs used a separate Cloudflare Worker, bucket and Modal staging environme
 - A solo and a real synchronized pair produced one routine each. A controlled composite of two different routines plus a mostly stationary bystander produced two dancers and two models. The first three-minute test split a dancer across hard cuts. The retest after reconnecting tracks had two dancers in one routine, with 2,700 and 2,695 observations.
 - A separate test kept an almost stationary second person out of the initial lesson. Requesting that person without an invite returned 403. A single authorized request added a second model in about 71 seconds. The current playback point and half speed survived. The chosen dancer persisted after reload.
 - Automatic 3D is capped at six different routine leads. Additional active performers can be selected in the video. Occlusion, scene changes, background movement and very similar choreography can still confuse tracking. **Someone missing?** can recover a detected candidate while the analysis data is available.
-- Full processing accepts clips up to three minutes and 500 MiB, with optional music up to 32 MiB. A browser must be able to decode a file to play it on-device. On-device practice uses a lighter timing estimate and editable steps. 3D and dancer separation require cloud processing.
+- Full processing accepts clips up to three minutes and 500 MiB, with optional music up to 32 MiB. A browser must be able to decode a file to play it on-device. Local video over 64 MiB without replacement music streams through the native player and uses manual counts. Smaller files with readable audio can use automatic timing and editable steps. 3D and dancer separation require cloud processing.
 - A TikTok import was exercised end to end. YouTube embeds use the playback rates permitted by the player. The automated Shorts check substitutes the player API. Live server imports from YouTube and Instagram Reels remain unconfirmed. If a host refuses a link, choose a permitted file instead.
 
 ## Crowd checks
@@ -95,14 +114,14 @@ Separate silent runs used the providers' actual players without creating cloud j
 
 ### Playback timing
 
-All 11 audio checks passed at `90565cd`. The hosted tests used a generated 100 BPM song and the app's metronome in two independent [AudioWorklet probes](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletProcessor/process). For each speed, play a two-count loop ten times and check 21 attacks, including the first one and the return after the tenth pass. The table shows the largest difference between the song and click as each reached half its local peak. A silent output stage follows the measurement taps.
+All 11 audio checks passed at `8c95629`. The hosted tests used a generated 100 BPM song and the app's metronome in two independent [AudioWorklet probes](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletProcessor/process). For each speed, play a two-count loop ten times and check 21 attacks, including the first one and the return after the tenth pass. The table shows the largest difference between the song and click as each reached half its local peak. A silent output stage follows the measurement taps.
 
 | Browser | 0.25× | 0.5× | 1× | 2× |
 |---|---:|---:|---:|---:|
-| Chromium | 8.7 ms | 2.9 ms | 2.9 ms | 2.9 ms |
+| Chromium | 11.6 ms | 2.9 ms | 2.9 ms | 2.9 ms |
 | WebKit | 11.6 ms | 2.9 ms | 2.9 ms | 2.9 ms |
 
-- The first version could skip the click at zero and soften the first note. At quarter speed faint sound could start around 143 ms early. Shortening the [stretch analysis window](https://github.com/Signalsmith-Audio/signalsmith-stretch#latency) at that speed reduced the median early onset at 10% of peak to about 49–52 ms. Some pre-echo remains.
+- The first version could skip the click at zero and soften the first note. At quarter speed faint sound could start around 143 ms early. Shortening the [stretch analysis window](https://github.com/Signalsmith-Audio/signalsmith-stretch#latency) at that speed reduced the median early onset at 10% of peak to about 46–55 ms in this run. Some pre-echo remains.
 - A longer test also exposed a startup ordering problem. A timer between calling play and receiving the browser's play event could put the click about 96 ms ahead. The metronome now waits for the song clock. The suite forces that event order in Chromium. All 11 audio test entries passed.
 - A separate local check ran an unlooped clip at half speed for two minutes of wall time. The clock booked 100 clicks with no corrective seeks. The last ten seconds had median picture offsets of +4 ms in Chromium and −17 ms in WebKit by browser timestamps. Physical display, speaker and headphone latency still need device tests.
 - The browser suite exercises timing edits, moving a cut, splitting steps, joining movements, marking steps learned and switching dancers. One case names a step while a job finishes. The interval must stay fixed even if the suggested cuts change. Another simulates a full browser store. A short screen previously hid the save warning. The updated view keeps that warning visible and edits usable in memory.
@@ -110,11 +129,12 @@ All 11 audio checks passed at `90565cd`. The hosted tests used a generated 100 B
 
 ## Coverage and isolation
 
-- At `248cc31`, all 54 hosted journeys passed, 18 each on desktop Chromium, WebKit emulating a 375 × 667 touch screen and Chromium emulating a Pixel 7. Layout checks include 320 × 568, 667 × 320 and 1920 × 1080. Automated axe checks sample the main pages and dialogs. The link field showed one outline with the iOS keyboard visible. Tabbing to the submit button moved the outline to the button.
+- At `8c95629`, all 63 hosted journeys passed, 21 each on desktop Chromium, WebKit emulating a 375 × 667 touch screen and Chromium emulating a Pixel 7. Layout checks include 320 × 568, 667 × 320 and 1920 × 1080. Automated axe checks sample the main pages and dialogs. The link field showed one outline with the iOS keyboard visible. Tabbing to the submit button moved the outline to the button.
+- The latest run used the duet again on all three profiles. All three preserved the shared routine, 35 moves, 34 pose sketches, half-speed loop, freeze frame, Back, combined step and learned mark after reload. Safari in the simulator showed the actual step list and rendered the back view on step 2. Local checks also covered detaching a playing preview and replacement song, changing an unsupported file, cancellation, retry, timing edits during refinement and recognizing a different soundtrack.
 - A separate Firefox 162 release build passed a paused seek, two half-speed loop wraps, Mirror and Back. Earlier in the trial, Safari in the iOS 26.5 Simulator passed practice checks on iPhone SE, iPhone 17 Pro and iPad mini profiles. These are software checks. They do not establish support for every browser, phone or headset.
-- The trial passed 225 web unit tests, 28 navigation tests, 23 TypeScript contract tests, 28 Python contract tests, 52 beat tests, 80 motion pipeline tests and 383 API tests. The final player build and web typecheck passed. The API run included a local Postgres instance and a real three-minute analysis file. It skipped the three opt-in live network tests, which passed separately.
+- The trial passed 247 web unit tests, 28 navigation tests, 23 TypeScript contract tests, 28 Python contract tests, 52 beat tests, 80 motion pipeline tests and 383 API tests. The final player build and web typecheck passed. The API run included a local Postgres instance and a real three-minute analysis file. It skipped the three opt-in live network tests, which passed separately.
 - The Worker serves the sample video with byte ranges. A request for bytes 200–349 returned exactly 150 bytes with status 206. A direct cloud request without an invite returned 403. The preview has a separate processing allowance of 12 dispatches per UTC day.
-- The December 21 billing check showed about $1.76 in Modal staging usage from December 11 onward. The trial used nine lesson uploads and one additional dancer request. The December 21 composite accounted for about $0.17 of staging usage including the access checks.
+- On December 22 the Modal staging report still showed about $1.76 in usage for December 11 through 21 UTC. It did not yet include the latest duet. The initial trial used nine lesson uploads and one additional dancer request. The December 21 composite accounted for about $0.17 of staging usage including the access checks.
 - All nine initial uploads were removed, including one through the mobile removal dialog. The API returned 410 across 67 lesson and asset endpoints and 40 previously working signed media links returned 404. For the last job, five previously saved links also returned 404. At that point the isolated bucket was empty, no trial media remained in the upload or results volumes, and nine deletion records remained. The subsequent unlisted duet was kept for the owner's phone trial. Remove it after testing using **Lesson options → Report or remove video**.
 
 ### Repeat the browser checks
@@ -124,7 +144,7 @@ Run from `apps/web` after installing the web dependencies and generating the sam
 ```sh
 npx playwright install chromium webkit
 export STUDIO_URL=https://stepwise-studio.sreshta-talluri.workers.dev
-STUDIO_PROFILES=desktop,phone,android npm run test:browser
+STUDIO_DEVICE_COUNTS=1 STUDIO_PROFILES=desktop,phone,android npm run test:browser
 STUDIO_AUDIO_LAPS=10 npm run test:audio
 ```
 
