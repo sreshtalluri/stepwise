@@ -20,6 +20,28 @@ for the stand-in videos; without it the 3D still works and the videos are skippe
 Start with `/lesson/side-to-side`. Development also serves synthetic contract
 fixtures, including `/lesson/good-lesson` and `/lesson/two-dancers`.
 
+## Sharing a lesson
+
+Choose **Share** in the lesson header or next to a finished lesson in
+**My lessons**. The browser opens its system share sheet when available or
+offers a selectable link. **Lesson options → Copy lesson link** works as a
+direct shortcut. On-device files stay in their tab and have no share link.
+
+Shared links open the original cloud lesson. Anyone with a link can view it
+and request removal. Timing corrections, edits and progress remain in the
+learner's browser. Link previews use static Stepwise art, so a chat service
+can cache the card without receiving a frame from a learner's video.
+
+After `npm run build`, regenerate the cards with
+`node --import tsx scripts/share-cards.mjs`. The script uses a locally installed
+Chrome and the build's Latin display font. Set `CHROME` or `BRICOLAGE_WOFF2`
+to override either path. Commit the generated cards with any design changes.
+
+To verify previews and sharing analytics, run `npm run start -- -p 3036` after
+the build, then `npm run test:sharing` in a second terminal with Playwright
+Chromium installed. The test intercepts events in the browser. The general
+browser suite covers touch, native cancellation and clipboard failure.
+
 ## On-device counts
 
 The local player starts with `lib/quickPulse.ts`. **Refine counts on device**

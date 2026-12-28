@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { sourceTag } from "../lib/analytics";
 import LessonViewer from "./LessonViewer";
 import RemoveLessonDialog from "./RemoveLessonDialog";
 import LessonLoading from "./LessonLoading";
@@ -139,7 +140,8 @@ export default function LessonLoader({ lessonId, progress }: { lessonId: string;
     if (isExample) return;
     if (status === 410) { forgetLesson(lessonId); return; }
     if (status === 409 && !progress) {
-      router.replace("/job/" + encodeURIComponent(lessonId));
+      const via = sourceTag(location.search);
+      router.replace("/job/" + encodeURIComponent(lessonId) + (via ? "?via=" + via : ""));
       return;
     }
     if (credit === undefined || !durationS) return;

@@ -246,13 +246,29 @@ also needs its own /privacy line.
 
 ### 3.2 PostHog: the dashboards
 
-PostHog Cloud (US) is the place to look (it replaced Grafana and `/admin`, retired 2026-09-24). Nothing
-changes in the browser: no PostHog SDK, no cookies. After `POST /events`
-writes a batch to Neon, the API forwards the same allowlisted events to
-`https://us.i.posthog.com/batch/` in a background task (`analytics.forward`):
-`distinct_id` is the day hash, person profiles and geoip are off, `$ip` is
-null, and no user agent is sent. A PostHog failure is logged and dropped. The
-browser events are forwarded, plus `job_created` (with its day hash) and `job_finished` (distinct_id = the job id).
+PostHog Cloud (US) has two project dashboards. **Stepwise · Sharing and launch**
+tracks visits, first plays, shares and incoming links. **stepwise beta** covers
+practice features, playback time and processing outcomes. Both require project access.
+
+The app sends `POST /events` batches to the API. After writing to Neon the API
+forwards allowlisted events to `https://us.i.posthog.com/batch/` in a background
+task (`analytics.forward`). The browser uses no PostHog SDK or analytics cookies.
+The API omits the raw lesson ID from new batches. The visitor ID for browser
+events and `job_created` rotates daily. For `job_finished` the API sends a
+digest of the job ID. Person profiles and geolocation are off, `$ip` is null,
+and no user agent is sent. If PostHog fails the API logs the error and keeps
+the original rows in Neon.
+
+The same `?via=share` label is used for every Share button. For outreach
+append `?via=friends`, `?via=team` or `?via=tiktok` to the home page or a
+lesson. The source applies to that entry page. These are group labels with
+no unique sender IDs. Opening a link again counts as another open.
+`practice_started` fires once on first playback per player visit.
+`share_started` counts attempts, `link_copied` counts successful clipboard
+writes, and `share_handoff` records the system accepting a share. Delivery to
+a recipient remains unknown. The privacy settings, on-device practice and
+preview exclusions are implemented in `apps/web/lib/analytics.ts`.
+
 Without the secret nothing leaves Neon. After `POSTHOG_DAILY_CAP` events in a UTC day (default 30000, under the free tier's 1M a month) forwarding stops until midnight; Neon keeps everything. Also set a $0 billing limit in PostHog. Hitting the cap logs a Sentry warning. **Before public launch: raise or remove the cap and the billing limit.**
 
 ```sh

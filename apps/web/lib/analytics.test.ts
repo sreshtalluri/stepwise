@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createAnalytics, optedOut, referrerHost, type EventName } from "./analytics";
+import { createAnalytics, entrySource, optedOut, referrerHost, sourceTag, type EventName } from "./analytics";
+import { sharedLessonUrl } from "./lessons";
 
 function harness() {
   const sent: unknown[][] = [];
@@ -72,4 +73,22 @@ test("Global Privacy Control and Do Not Track switch it off", () => {
   assert.equal(optedOut({ globalPrivacyControl: true }), true);
   assert.equal(optedOut({ doNotTrack: "1" }), true);
   assert.equal(optedOut({ doNotTrack: null }), false);
+});
+
+test("sharing a lesson strips the sender's URL and uses one common attribution tag", () => {
+  assert.equal(sharedLessonUrl("job_abc", "https://example.org/job/job_abc?sync=1&invite=secret#edits"),
+    "https://example.org/lesson/job_abc?via=share");
+  assert.equal(sharedLessonUrl("a?b/c#d", "https://example.org"),
+    "https://example.org/lesson/a%3Fb%2Fc%23d?via=share");
+  assert.equal(sharedLessonUrl("side-to-side","https://example.org"),"https://example.org/lesson/side-to-side?via=share");
+});
+
+test("entry source labels never include free text, usernames or marketing IDs", () => {
+  for (const tag of ["friends", "team", "tiktok", "share"]) {
+    assert.equal(entrySource("?id=secret&via=" + tag, "external.test"), tag);
+  }
+  assert.equal(sourceTag("?via=team%26person%3Dtest"), null);
+  assert.equal(entrySource("?via=@someone", ""), "direct");
+  assert.equal(entrySource("", "m.tiktok.com"), "tiktok");
+  assert.equal(entrySource("", "nottiktok.com"), "other");
 });

@@ -53,7 +53,8 @@ import { PHONE_QUERY, unlockAudio, useMedia, useMetronome, useVideoClock } from 
 import { clockRef, useAudioClock } from "./lesson/audioClock";
 import SyncReadout from "./lesson/SyncReadout";
 import Studio from "./lesson/Studio";
-import { addPlay, referrerHost, track } from "../lib/analytics";
+import { addPlay, entryProps, referrerHost, track } from "../lib/analytics";
+import { lessonKind } from "../lib/lessons";
 import "./lesson/studio.css";
 
 /** Where a loop came from, for `loop_created` (lib/analytics.ts). */
@@ -152,7 +153,25 @@ function useLesson(
         "Press play to start the video." : "Couldn’t play this video. Check the file format or reload the lesson.");
     });
   }, [video]);
-  useEffect(() => track("lesson_opened", { ref: referrerHost(document.referrer, location.hostname) }, lessonId), [lessonId]);
+  useEffect(() => {
+    if (local) return;
+    track("lesson_opened", {
+      ...entryProps(), kind: lessonKind(lessonId), ref: referrerHost(document.referrer, location.hostname),
+    }, lessonId);
+  }, [lessonId, local]);
+  // A real first frame, once per lesson opening. Seeking, resuming and
+  // switching between camera angles can all fire 'playing' again.
+  const startedLesson = useRef<string | null>(null);
+  useEffect(() => {
+    if (!video || local || startedLesson.current === lessonId) return;
+    function started() {
+      startedLesson.current = lessonId;
+      track("practice_started", { kind: lessonKind(lessonId), source: entryProps().source }, lessonId);
+    }
+    if (!video.paused && video.readyState >= 3) started();
+    else video.addEventListener("playing", started, { once: true });
+    return () => video.removeEventListener("playing", started);
+  }, [lessonId, local, video]);
 
   // ---- counts and parts: the proposal until the learner edits; manual always wins.
   const opening = useMemo(() => openingStructure({ proposed_counts: proposal }, endS), [proposal, endS]);

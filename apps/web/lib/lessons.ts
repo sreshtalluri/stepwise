@@ -37,6 +37,14 @@ export const LESSONS: Record<string, { title: string }> = {
   ...(EXAMPLES_ENABLED ? FIXTURES : {}),
 };
 
+export const lessonKind = (id: string) => id === SAMPLE_ID ? "sample" : "cloud";
+
+// Build from the ID even if the player is still on /job. Never forward
+// the current URL, source video, debugging flags, or personal practice state.
+export function sharedLessonUrl(id: string, origin: string): string {
+  return new URL("/lesson/" + encodeURIComponent(id) + "?via=share", origin).href;
+}
+
 /**
  * The job id out of a pasted lesson or processing link ("…/lesson/job_abc",
  * "/job/job_abc?x"), or null. Fixture ids are not lessons anyone can remove.

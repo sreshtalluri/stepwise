@@ -7,6 +7,7 @@ import { LESSONS, SAMPLE_ID } from "../../lib/lessons";
 import { myLessons as copy } from "../../lib/copy";
 import { forgetLesson, listMyLessons, type SavedLesson } from "../../lib/myLessons";
 import { SiteNav } from "../../components/StateScreen";
+import ShareLesson from "../../components/ShareLesson";
 import s from "./lessons.module.css";
 
 export default function MyLessonsPage() {
@@ -54,9 +55,13 @@ export default function MyLessonsPage() {
                   <span className="meta">{copy.opened} {fmtDate(l.lastOpened)}</span>
                 </span>
               </Link>
-              <button className={s.remove} aria-expanded={remove === l.id} title={copy.remove}
-                aria-label={copy.remove + ", " + l.title + ", " + fmtDate(l.lastOpened)}
-                onClick={() => setRemove(remove === l.id ? "" : l.id)}><X size={18}/></button>
+              <div className={s.actions}>
+                {!l.pending && !l.id.startsWith("local-") &&
+                  <ShareLesson id={l.id} libraryTitle={l.title + ", " + fmtDate(l.lastOpened)}/>}
+                <button className={s.remove} aria-expanded={remove === l.id} title={copy.remove}
+                  aria-label={copy.remove + ", " + l.title + ", " + fmtDate(l.lastOpened)}
+                  onClick={() => setRemove(remove === l.id ? "" : l.id)}><X size={18}/></button>
+              </div>
             </div>
             {remove === l.id && <div className={s.confirm}>
               <p>{copy.removeNote}</p>

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, Check, ChevronRight, Clapperboard, FileVideo, Link2, LoaderCircle, Music2, Pause, Play, Upload, X } from "lucide-react";
 import { inviteForTab, preview } from "../../lib/preview";
+import { entryProps, track } from "../../lib/analytics";
 import { recordOpened } from "../../lib/myLessons";
 import { clipLink, tikTokPost } from "../../lib/clipLink";
 import { marketing, upload as copy } from "../../lib/copy";
@@ -173,6 +174,9 @@ export default function ImportDesk({ compact = false }: { compact?: boolean }) {
     copy.errors.wrongType : info && info.durationS > MAX_SECONDS+.05 ? copy.errors.tooLong : "");
   const sizeIssue = file && file.size > MAX_DIRECT_BYTES ? copy.errors.tooLargeDirect : "";
   const issue = invalidFile || (invalidSong ? song!.size > MAX_AUDIO_BYTES ? copy.errors.audioTooLarge : "Choose a music start time inside the video." : "");
+  useEffect(() => {
+    track("landing_viewed", { page: compact ? "home" : "upload", ...entryProps() });
+  }, [compact]);
   useEffect(() => {
     setInvite(inviteForTab());
     // A paste into the server-rendered input may precede React's listeners.

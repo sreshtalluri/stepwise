@@ -182,7 +182,9 @@ function decode(ctx: AudioContext, urls: readonly string[]): Promise<Float32Arra
         // Only local media can have this mismatch. Read the timing before
         // Web Audio takes ownership of the input. Cloud lessons have AAC-LC.
         const timing = urls.length === 1 && urls[0].startsWith("blob:") ? localAacTiming(bytes) : null;
-        const decodeBuffer = (data: ArrayBuffer) => new Promise<AudioBuffer>((ok, fail) => ctx.decodeAudioData(data, ok, fail));
+        // Using callbacks and ignoring the returned promise reports a second,
+        // unhandled rejection in Firefox when we fall back to native sound.
+        const decodeBuffer = (data: ArrayBuffer) => ctx.decodeAudioData(data);
         const size = bytes.byteLength;
         let buf = await decodeBuffer(bytes);
         const correction = timing?.(buf.length, buf.sampleRate);

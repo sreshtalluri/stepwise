@@ -8,6 +8,9 @@ import {
   StepForward, Timer, Users, Volume2, X,
 } from "lucide-react";
 import { privacy } from "../../lib/copy";
+import { track } from "../../lib/analytics";
+import { lessonKind, sharedLessonUrl } from "../../lib/lessons";
+import ShareLesson, { copyLessonLink } from "../ShareLesson";
 import { speedText } from "../../lib/lessonEngine";
 import { loopReadout } from "../../lib/beatLoop";
 import type { Lesson } from "../LessonViewer";
@@ -92,6 +95,7 @@ export default function Studio({ l }: { l: Lesson }) {
 
   function close() {
     setForget(false);
+    setCopied("");
     l.setPickerOpen(false);
     setDrawer(null);
   }
@@ -119,12 +123,12 @@ export default function Studio({ l }: { l: Lesson }) {
   }
   function play() { if (number !== null) lead.stop(); else l.togglePlay(); }
   function loop() { if (l.loop) l.setLoop(null); else l.stepLoop(0); }
-  async function share() {
-    const url = new URL("/lesson/" + encodeURIComponent(l.lessonId), location.origin).href;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied("Lesson link copied. Your edits stay on this device.");
-    } catch { setCopied(url); }
+  async function copyLink() {
+    const id = l.lessonId;
+    const url = sharedLessonUrl(id, location.origin);
+    track("share_started", { surface: "options", kind: lessonKind(id) }, id);
+    setCopied(await copyLessonLink(id, "options", url) ?
+      "Lesson link copied. Your edits stay on this device." : url);
   }
   async function copySyncDiagnostics() {
     const text = `${readSyncDiagnostics()}\n${navigator.userAgent}`;
@@ -210,6 +214,7 @@ export default function Studio({ l }: { l: Lesson }) {
         <button className="st-icon st-enlarge" aria-label={big ? "Exit large view" : "Large view"} title="Large view" onClick={() => setBig(!big)}>
           {big ? <Minimize size={19}/> : <Maximize size={19}/>}
         </button>
+        {!l.local && <ShareLesson id={l.lessonId} beforeShare={() => { lead.stop(); l.pause(); }}/>}
         <button className="st-icon" aria-label="Lesson options" title="Lesson options" onClick={() => open("more")}><Ellipsis size={23}/></button>
       </div>
     </header>
@@ -295,11 +300,11 @@ export default function Studio({ l }: { l: Lesson }) {
           {l.recoverDancer && <button onClick={missing}><Users/>Someone missing?</button>}
           <button onClick={() => { close(); lead.start(); }}><Timer/>Start with a count-in</button>
           <button onClick={() => open("keys")}><Keyboard/>Controls</button>
-          {!l.local && <button onClick={share}><Share2/>Copy lesson link</button>}
+          {!l.local && <button onClick={copyLink}><Share2/>Copy lesson link</button>}
           {syncDiagnostics && <button onClick={copySyncDiagnostics}><Copy/>Copy sync diagnostics</button>}
           <Link href="/lessons"><FolderOpen/>My lessons</Link>
         </div>
-        {copied && <p role="status" style={{ whiteSpace: "pre-wrap" }}>{copied}</p>}
+        {copied && <p role="status" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{copied}</p>}
         {(l.onReportOrRemove || l.onRemoveFromMyLessons) && <div className="st-options-list">
           {l.onRemoveFromMyLessons && (forget ? <div className="st-ask">
             <p>Erase this browser’s progress, edits and saved link? The cloud lesson will stay available.</p>

@@ -14,6 +14,7 @@
     "cf:preview": "npm run cf:build && opennextjs-cloudflare preview",
     "cf:deploy": "npm run cf:build && opennextjs-cloudflare deploy",
     "test:browser": "node --test test/studio.browser.mjs",
+    "test:sharing": "node --test test/sharing.browser.mjs",
     "test:audio": "node --test test/audio.browser.mjs"
   },
   "dependencies": {

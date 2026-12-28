@@ -5,14 +5,17 @@ import { fontVariables } from "./fonts";
 import "./globals.css";
 import "./front.css";
 
+const title = "Stepwise · Learn a dance, step by step";
+const description = "Turn a dance video into a lesson. Slow it down, mirror the moves and loop tricky counts until they click.";
+
 export const metadata: Metadata = {
   ...(process.env.NEXT_PUBLIC_STUDIO_PREVIEW === "1" ? { robots: { index: false, follow: false } } : {}),
   // Absolute URLs for the share image (app/opengraph-image.png). No custom
   // domain yet (docs/DEPLOYMENT.md); NEXT_PUBLIC_SITE_URL overrides.
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://stepwise.sreshta-talluri.workers.dev"),
-  title: "stepwise: learn a dance, step by step",
-  description:
-    "Learn a dance from your video. Go step by step, loop any beat, slow the music down, mirror the moves or watch the routine in 3D.",
+  title, description,
+  openGraph: { title, description, siteName: "Stepwise", type: "website", url: "./" },
+  twitter: { title, description, card: "summary_large_image" },
   // Added to the home screen from the lesson page (no service worker, no offline).
   appleWebApp: { capable: true, title: "stepwise", statusBarStyle: "black-translucent" },
 };
