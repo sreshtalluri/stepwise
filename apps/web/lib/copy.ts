@@ -707,8 +707,10 @@ export const privacy = {
     {
       heading: "Usage counts",
       items: [
-        // lib/analytics.ts EVENTS, LessonViewer.tsx, ProcessingScreen CopyLink -> POST /api/events
-        "To learn which parts of stepwise help people practise, the lesson page sends us a short note when you open a lesson, for every 30 seconds of playing, and when you make a loop (its length, where it starts and how you made it), change the speed, Build up, the click or a view, correct count 1, pick a dancer, or copy a link. Each note has the control, its setting and the lesson's id. Nothing you type, no mouse movements, no screen recordings, nothing from the video.",
+        // lib/analytics.ts EVENTS → POST /api/events
+        "We count visits to the home and upload pages, when you open a lesson and when you first play it. We record whether the layout is compact or wide and whether you opened the sample or a cloud lesson. If you follow a link labeled friends, team, TikTok or share, we count that source. These labels are the same for everyone in each group.",
+        "To learn which parts of stepwise help people practise, the lesson page sends us a short note for every 30 seconds of playing and when you make a loop (its length, where it starts and how you made it), change the speed, Build up, the click or a view, correct count 1 or pick a dancer. We record the lesson ID, the control and its setting. No typed text, mouse movements, screen recordings or video content are included.",
+        "We count where you start sharing, when you copy a link and when your device accepts a share request. We can’t see who received a link or what you wrote. On-device practice stays out of these counts.",
         // analytics.CLIENT_EVENTS lesson_opened.ref, referrerHost()
         "When you open a lesson we note which website sent you there: its name only, not the page.",
         // api._created (job_created), analytics.record_finished (job_finished)
@@ -720,7 +722,7 @@ export const privacy = {
         // analytics.rollup from modal_app.sweep_expired
         "In our own database the notes are kept for 13 months, then reduced to daily totals and deleted.",
         // analytics.forward (server-side, after ingest), POSTHOG_KEY in modal_app.py POSTHOG_SECRET; no SDK in apps/web
-        "To draw charts of these counts we pass a copy of the same notes to PostHog, an analytics company hosted in the US, which processes them for us. It gets exactly what is in each note plus the day's keyed hash, from our server, never from your browser: no cookies, no PostHog code on the page, and not your IP address or browser name. We tell it not to build a profile of you or look up your location. PostHog keeps its copy under its own retention period.",
+        "Our server sends these counts and the day's keyed hash to PostHog, an analytics service hosted in the US. We leave out the original lesson IDs, your IP address and browser name. Completed jobs use a separate hashed ID. We use no analytics cookies or PostHog code in your browser. We ask PostHog to skip user profiles and location lookups. PostHog keeps its copy under its own retention period.",
       ],
     },
     {

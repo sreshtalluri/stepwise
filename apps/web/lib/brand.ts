@@ -7,7 +7,7 @@
  *
  * Mark A, "the dancer", round 2, line family, pose "Pop: arm lock" (owner's
  * pick): one arm locked in an L, the other dropped, hip out, one knee bent
- * out. The share image uses the secondary pose, "the wave". Both are drawn
+ * out. The share images use poses from the count-off. Both are drawn
  * with lib/countoff.ts's construction, the same as every in-page figure, one
  * notch heavier: ONE line weight at every size, from the 512 tile to the
  * 16 px favicon (owner: consistent beats heavier-at-small-sizes).

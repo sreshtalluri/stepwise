@@ -12,7 +12,9 @@
  * the page is hidden or left, so closing the tab does not lose the last batch.
  */
 export const EVENTS = [
+  "landing_viewed",
   "lesson_opened",
+  "practice_started",
   "play_seconds",
   "loop_created",
   "speed_changed",
@@ -23,6 +25,8 @@ export const EVENTS = [
   "count_one_nudged",
   "count_one_alternate",
   "dancer_picked",
+  "share_started",
+  "share_handoff",
   "link_copied",
 ] as const;
 export type EventName = (typeof EVENTS)[number];
@@ -81,6 +85,23 @@ export function referrerHost(referrer: string, ownHost: string): string {
   } catch {
     return "";
   }
+}
+
+// Only these public labels survive. No per-sender tokens, pasted URLs or
+// arbitrary campaign fields in events, including for in-app browsers.
+export function sourceTag(search: string) {
+  const via = new URLSearchParams(search).get("via");
+  return via === "share" || via === "team" || via === "friends" || via === "tiktok" ? via : null;
+}
+
+export function entrySource(search: string, ref: string) {
+  return sourceTag(search) ?? (ref === "tiktok.com" || ref.endsWith(".tiktok.com") ?
+    "tiktok" : ref ? "other" : "direct");
+}
+
+export function entryProps() {
+  const ref = referrerHost(document.referrer, location.hostname);
+  return { source: entrySource(location.search, ref), layout: innerWidth < 768 ? "compact" : "wide" };
 }
 
 export function optedOut(nav: { globalPrivacyControl?: boolean; doNotTrack?: string | null }): boolean {

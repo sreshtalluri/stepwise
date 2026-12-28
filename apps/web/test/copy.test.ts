@@ -305,7 +305,9 @@ test("the usage-counts section names exactly what lib/analytics.ts sends — §7
   const text = usage.items.join(" ");
   // One phrase per client event: add an event, and this fails until /privacy says so.
   const said: Record<(typeof EVENTS)[number], RegExp> = {
+    landing_viewed: /home and upload pages/,
     lesson_opened: /open a lesson/,
+    practice_started: /first play/,
     play_seconds: new RegExp(`every ${PLAY_BUCKET_S} seconds of playing`),
     loop_created: /make a loop \(its length, where it starts and how you made it\)/,
     speed_changed: /change the speed/,
@@ -316,6 +318,8 @@ test("the usage-counts section names exactly what lib/analytics.ts sends — §7
     count_one_nudged: /correct count 1/,
     count_one_alternate: /correct count 1/,
     dancer_picked: /pick a dancer/,
+    share_started: /start sharing/,
+    share_handoff: /device accepts a share request/,
     link_copied: /copy a link/,
   };
   for (const name of EVENTS) assert.match(text, said[name], name);

@@ -46,6 +46,53 @@ def test_allowlist_keeps_known_props_and_drops_the_rest():
     assert analytics.validate({"name": "tap_on_one", "lesson": "../x y"}) == ("tap_on_one", {}, None)
 
 
+@pytest.mark.parametrize(("name", "props"), [
+    ("landing_viewed", {"page": "home", "source": "friends", "layout": "compact"}),
+    ("landing_viewed", {"page": "upload", "source": "team", "layout": "wide"}),
+    ("lesson_opened", {"ref": "tiktok.com", "source": "tiktok", "layout": "compact", "kind": "sample"}),
+    ("practice_started", {"source": "share", "kind": "cloud"}),
+    ("practice_started", {"source": "direct", "kind": "sample"}),
+    ("practice_started", {"source": "other", "kind": "sample"}),
+    ("share_started", {"kind": "cloud", "surface": "player"}),
+    ("share_handoff", {"kind": "cloud", "surface": "options"}),
+    ("link_copied", {"kind": "cloud", "surface": "library"}),
+])
+def test_product_events_keep_allowlisted_values_and_drop_extra_props(name, props):
+    raw = {**props, "url": "https://example.com/?campaign=private", "text": "private"}
+    lesson = None if name == "landing_viewed" else "job_1"
+    assert analytics.validate({"name": name, "props": raw, "lesson": lesson}) == (name, props, lesson)
+
+
+@pytest.mark.parametrize(("name", "props"), [
+    ("landing_viewed", {"page": "/upload"}),
+    ("landing_viewed", {"source": "https://example.com"}),
+    ("landing_viewed", {"layout": ["compact"]}),
+    ("lesson_opened", {"source": "unknown"}),
+    ("lesson_opened", {"layout": "desktop"}),
+    ("lesson_opened", {"kind": "local"}),
+    ("practice_started", {"source": {"value": "share"}}),
+    ("practice_started", {"kind": None}),
+    ("share_started", {"kind": "local"}),
+    ("share_handoff", {"surface": "document"}),
+    ("link_copied", {"surface": True}),
+])
+def test_product_events_with_invalid_enum_props_are_dropped(name, props):
+    assert analytics.validate({"name": name, "props": props}) is None
+
+
+@pytest.mark.parametrize("lesson", ["local-0123456789abcdef0123456789abcdef", "local-/bad id"])
+def test_client_events_for_local_lessons_are_dropped(lesson):
+    item = {"name": "lesson_opened", "lesson": lesson, "props": {"source": "direct"}}
+    assert analytics.validate(item) is None
+    assert analytics.ingest(_body(item), UA, None) == 0
+
+
+def test_lesson_ids_in_extra_props_are_dropped():
+    lesson = "local-0123456789abcdef0123456789abcdef"
+    item = {"name": "lesson_opened", "props": {"lesson": lesson, "lesson_id": lesson, "source": "direct"}}
+    assert analytics.validate(item) == ("lesson_opened", {"source": "direct"}, None)
+
+
 def test_day_hash_depends_on_salt_ip_and_user_agent():
     a = analytics.day_hash(b"s1", "203.0.113.7", "UA")
     assert a == analytics.day_hash(b"s1", "203.0.113.7", "UA")
@@ -103,8 +150,12 @@ def test_posthog_forward_sends_day_hash_only_and_is_off_without_a_key(monkeypatc
     assert body["api_key"] == "phc_test"
     (ev,) = body["batch"]
     assert ev["event"] == "loop_created" and ev["distinct_id"] == visitor.hex()
-    assert ev["properties"] == {"counts": 8.0, "via": "drag", "lesson": "job_1",
+    assert ev["properties"] == {"counts": 8.0, "via": "drag",
                                 "$process_person_profile": False, "$geoip_disable": True, "$ip": None}
+    assert "job_1" not in req.data.decode()
+    finished = analytics.posthog_batch("k", "job_unlisted", [("job_finished", {}, "job_unlisted")], "t")
+    assert "job_unlisted" not in json.dumps(finished)
+    assert finished["batch"][0]["distinct_id"].startswith("job:")
     assert "203.0.113.7" not in req.data.decode() and "Mozilla" not in req.data.decode()
 
     # A PostHog outage is dropped, never raised.
@@ -281,4 +332,5 @@ def test_job_events_are_forwarded_with_a_key_and_under_the_daily_cap(pg, monkeyp
     (created, finished) = sent
     assert created[1] == [("job_created", {"source": "file"}, "job_f")] and isinstance(created[0], bytes)
     assert finished[0] == "job_f" and finished[1][0][0] == "job_finished"
-    assert analytics.posthog_batch("k", "job_f", finished[1], "t")["batch"][0]["distinct_id"] == "job_f"
+    completion = analytics.posthog_batch("k", "job_f", finished[1], "t")["batch"][0]
+    assert completion["distinct_id"].startswith("job:") and "lesson" not in completion["properties"]

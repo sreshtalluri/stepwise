@@ -1,1 +1,1 @@
-stepwise: learn a dance, step by step. A drawn dancer mid-move on an orange tile.
+Learn a dance, step by step. A Stepwise dancer moves through three poses beside eight counts.

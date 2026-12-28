@@ -77,9 +77,15 @@ def _one_of(*options):
 
 
 VIEWS = ("overlay", "video", "front", "side", "back", "top", "hands", "feet")
+_SOURCE = _one_of("share", "friends", "team", "tiktok", "direct", "other")
+_LAYOUT = _one_of("compact", "wide")
+_KIND = _one_of("sample", "cloud")
+_SHARE_SURFACE = _one_of("player", "options", "library")
 
 CLIENT_EVENTS: dict[str, dict] = {
-    "lesson_opened": {"ref": _host},
+    "landing_viewed": {"page": _one_of("home", "upload"), "source": _SOURCE, "layout": _LAYOUT},
+    "lesson_opened": {"ref": _host, "source": _SOURCE, "layout": _LAYOUT, "kind": _KIND},
+    "practice_started": {"source": _SOURCE, "kind": _KIND},
     "play_seconds": {"seconds": _num(1, 30, integer=True)},
     "loop_created": {"counts": _num(0.5, 2000), "start": _num(0, 2000), "snapped": _bool,
                      "via": _one_of("drag", "count", "marker", "preset", "step", "handoff", "other")},
@@ -91,7 +97,9 @@ CLIENT_EVENTS: dict[str, dict] = {
     "count_one_nudged": {"by": _num(-8, 8)},
     "count_one_alternate": {"shift": _num(-16, 16)},
     "dancer_picked": {"persons": _num(1, 20, integer=True), "index": _num(0, 19, integer=True)},
-    "link_copied": {},
+    "share_started": {"kind": _KIND, "surface": _SHARE_SURFACE},
+    "share_handoff": {"kind": _KIND, "surface": _SHARE_SURFACE},
+    "link_copied": {"kind": _KIND, "surface": _SHARE_SURFACE},
 }
 SERVER_EVENTS = ("job_created", "job_finished")
 
@@ -108,6 +116,9 @@ def validate(item) -> tuple[str, dict, str | None] | None:
     schema = CLIENT_EVENTS.get(name) if isinstance(name, str) else None
     if schema is None or not isinstance(props, dict):
         return None
+    lesson = item.get("lesson")
+    if isinstance(lesson, str) and lesson.startswith("local-"):
+        return None
     clean = {}
     try:
         for key, check in schema.items():
@@ -115,8 +126,7 @@ def validate(item) -> tuple[str, dict, str | None] | None:
                 clean[key] = check(props[key])
     except ValueError:
         return None
-    lesson = item.get("lesson")
-    lesson = lesson if isinstance(lesson, str) and _LESSON.match(lesson) else None
+    lesson = lesson if isinstance(lesson, str) and _LESSON.fullmatch(lesson) else None
     return name, clean, lesson
 
 
@@ -243,8 +253,7 @@ def record_finished(doc: dict, clip_id: str, persons_of, stage_at_of=None) -> No
                 conn.execute("INSERT INTO events (name, job_id, clip_id, props) "
                              "VALUES ('job_finished', %s, %s, %s::jsonb)",
                              (key[0], clip_id, json.dumps(props)))
-                # No visitor here (the worker finished it, not a browser): the
-                # job id is the PostHog distinct_id.
+                # No visitor here. posthog_batch uses an opaque job digest.
                 if _posthog_ok(conn):
                     _forward_soon(key[0], [("job_finished", props, key[0])])
         _FINISHED.add(key)
@@ -262,12 +271,14 @@ def record_finished(doc: dict, clip_id: str, persons_of, stage_at_of=None) -> No
 def posthog_batch(key: str, visitor: bytes | str, rows: list, when: str) -> dict:
     """rows are validate()'s (name, props, lesson) tuples. `visitor` is the
     day_hash, or a job id for job_finished, which has no visitor."""
-    distinct = visitor if isinstance(visitor, str) else visitor.hex()
+    # A raw job ID is enough to reconstruct an unlisted lesson link. Keep
+    # IDs in our own DB and give backend completions a separate opaque key.
+    distinct = ("job:" + hashlib.sha256(visitor.encode()).hexdigest()
+                if isinstance(visitor, str) else visitor.hex())
     return {"api_key": key, "batch": [
         {"event": name, "distinct_id": distinct, "timestamp": when,
-         "properties": {**props, **({"lesson": lesson} if lesson else {}),
-                        "$process_person_profile": False, "$geoip_disable": True, "$ip": None}}
-        for name, props, lesson in rows]}
+         "properties": {**props, "$process_person_profile": False, "$geoip_disable": True, "$ip": None}}
+        for name, props, _ in rows]}
 
 
 def forward(visitor: bytes | str, rows: list, when: str) -> None:

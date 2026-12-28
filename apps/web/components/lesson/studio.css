@@ -92,6 +92,8 @@
 .st-camera { gap: 4px; }
 .st-switch { margin-right: 7px; gap: 1px; }
 .st-tools { gap: 1px; }
+.st-tools .st-share { background: #ffdfb9; color: var(--ink); margin-inline: 4px; }
+.st-tools .st-share:hover { background: #ffd095; }
 .st-mobile-status { display: none; }
 
 /* Camera, angles and close-ups */
@@ -455,6 +457,7 @@
   .st-top :where(.st-icon, .st-control) { width: 38px; min-height: 40px; padding: 0; }
   .st-heading { flex: 0 1 auto; }
   .st-tools, .st-camera { gap: 1px; }
+  .st-tools .st-share { margin-inline: 0; }
   .st-work { padding-inline: var(--pad); }
   .st-stage { border-radius: 14px; }
   .ls-corner { left: 8px; top: 8px; font-size: 11px; padding: 4px 7px; }
@@ -521,6 +524,10 @@
   .st-dialog-body { padding-inline: 13px; }
   .st-dialog .st-row, .st-dialog .ls-group-row { gap: 6px; flex-wrap: wrap; }
   .st-dialog .st-counts button .ls-and { display: none; }
+}
+@media (max-width: 390px) {
+  .st-top:has([aria-label="Choose a dancer"]) .st-switch button { padding-inline: 6px; }
+  .st-top:has([aria-label="Choose a dancer"]) .st-switch svg { display: none; }
 }
 @media (max-height: 635px) and (max-width: 767px) {
   .st-top { height: 46px; }

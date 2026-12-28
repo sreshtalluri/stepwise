@@ -22,6 +22,7 @@
   flex: none; display: grid; place-items: center; width: 76px; height: 94px;
   border-radius: 10px; object-fit: cover; background: var(--paper-sunk);
 }
+.actions { display: flex; align-items: center; }
 .remove { color: var(--ink-muted); min-height: 44px; min-width: 44px; border-radius: 50%; }
 .remove:hover { background: var(--paper-sunk); }
 .confirm { padding: 16px; margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px; }

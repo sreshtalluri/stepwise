@@ -227,6 +227,75 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.equal(reports, 0, "ordinary navigation should send no browser error or session reports");
     });
 
+    test("share a lesson with native share or a copyable link", async () => {
+      await page.addInitScript(() => {
+        const state = window.lessonShareTest = {
+          mode: "success", shares: [], copies: [], clipboardDenied: true,
+        };
+        const share = async data => {
+          state.shares.push(data);
+          if (state.mode === "cancel") throw new DOMException("Canceled", "AbortError");
+          if (state.mode === "error") throw new DOMException("Denied", "NotAllowedError");
+        };
+        Object.defineProperties(navigator, {
+          share: { get: () => state.mode === "unsupported" ? undefined : share },
+          canShare: { get: () => state.mode === "success" ? undefined : () => state.mode !== "cannotShare" },
+          clipboard: { value: {
+            async writeText(text) {
+              state.copies.push(text);
+              if (state.clipboardDenied) throw new DOMException("Denied", "NotAllowedError");
+            },
+          } },
+        });
+      });
+      await visit(sample + "?via=preview&sync=1&token=private#position");
+      const url = new URL(sample + "?via=share", origin).href;
+      const shareDialog = page.getByRole("dialog", { name: "Share lesson", exact: true });
+      const link = shareDialog.getByRole("textbox", { name: "Lesson link", exact: true });
+      const setMode = value => page.evaluate(value => { window.lessonShareTest.mode = value; }, value);
+      const readState = () => page.evaluate(() => window.lessonShareTest);
+
+      for (const nativeMode of ["success", "cancel"]) {
+        await setMode(nativeMode);
+        await press("Share lesson");
+        const { shares, copies } = await readState();
+        assert.equal(shares.length, nativeMode === "success" ? 1 : 2);
+        assert.equal(shares.at(-1).url, url);
+        assert.match(shares.at(-1).title, /Stepwise/i);
+        assert.deepEqual(copies, []);
+        assert.equal(await shareDialog.count(), 0);
+      }
+
+      for (const fallbackMode of ["error", "cannotShare", "unsupported"]) {
+        await setMode(fallbackMode);
+        await press("Share lesson");
+        await shareDialog.waitFor();
+        assert.equal(await link.inputValue(), url);
+        assert.ok(await link.evaluate(input => input.readOnly));
+        const { shares, copies } = await readState();
+        assert.equal(shares.length, 3);
+        assert.deepEqual(copies, []);
+        if (fallbackMode !== "unsupported") await press("Close");
+      }
+
+      await press("Copy link");
+      await shareDialog.getByRole("status").filter({ hasText: /select|hold/i }).waitFor();
+      const selection = await link.evaluate(input => ({
+        focused: document.activeElement === input,
+        text: input.value.slice(input.selectionStart, input.selectionEnd),
+      }));
+      assert.deepEqual(selection, { focused: true, text: url });
+      await page.evaluate(() => { window.lessonShareTest.clipboardDenied = false; });
+      await press("Copy link");
+      await shareDialog.getByRole("status").filter({ hasText: /Link copied/i }).waitFor();
+      await press("Close");
+
+      await press("Lesson options");
+      await press("Copy lesson link");
+      await dialog().getByRole("status").filter({ hasText: /Lesson link copied/i }).waitFor();
+      assert.deepEqual((await readState()).copies, [url, url, url]);
+    });
+
     test("home controls wait for hydration, then seek count four", async () => {
       let releaseScripts;
       const scriptsReady = new Promise(resolve => { releaseScripts = resolve; });
@@ -421,6 +490,9 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.equal(await page.locator("main").getAttribute("data-loop"), "false");
     });
     test("grouped roles, focus and a saved video-only dancer when models arrive first", async () => {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "share", { value: undefined });
+      });
       // Exercise the UI and network ordering with generated motion. The CV
       // grouping itself is tested against tracks in the pipeline suite.
       const doc = JSON.parse(readFileSync(mp4.replace(/mp4$/, "json"), "utf8"));
@@ -447,6 +519,7 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await dialog().getByText("Dancer 3", { exact: true }).waitFor();
       assert.equal(await dialog().locator("section").count(), 2);
       await dialog().locator(".st-person").nth(1).click();
+      await button(page, "Share lesson").waitFor();
       assert.equal(await button(page, "Back").count(), 0);
       await press("Focus on dancer 2");
       await page.waitForFunction(() => getComputedStyle(document.querySelector(".st-media")).transform !== "none");
@@ -467,7 +540,28 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       assert.equal(await page.locator("pre").count(), 0);
       await press("Lesson options");
       assert.equal(await dialog().getByRole("button", { name: "Copy sync diagnostics" }).count(), 0);
-      await press("Close");
+      await page.evaluate(() => {
+        const key = "stepwise.my-lessons.v1";
+        const saved = JSON.parse(localStorage.getItem(key) ?? "[]");
+        saved.push({ id: "job_pending_qa", title: "Preparing lesson", durationS: 0,
+          dancers: 0, pending: true, lastOpened: Date.now() });
+        localStorage.setItem(key, JSON.stringify(saved));
+      });
+      await dialog().getByRole("link", { name: "My lessons", exact: true }).click();
+      await page.waitForURL("**/lessons");
+      const pending = page.getByRole("listitem").filter({ hasText: "Preparing lesson" });
+      await pending.getByRole("link", { name: /Open progress/ }).waitFor();
+      assert.equal(await pending.getByRole("button", { name: /^Share lesson/ }).count(), 0);
+      await page.setViewportSize({ width: 568, height: 320 });
+      await press(/^Share lesson,/);
+      const shareDialog = page.getByRole("dialog", { name: "Share lesson", exact: true });
+      await shareDialog.waitFor();
+      const url = new URL("/lesson/job_studio_qa?via=share", origin).href;
+      assert.equal(await shareDialog.getByRole("textbox", { name: "Lesson link" }).inputValue(), url);
+      await layout(page);
+      const fits = await shareDialog.evaluate(el =>
+        el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1);
+      assert.ok(fits, "the share dialog should fit on a short landscape phone");
     });
 
     test("late dancer selection preserves the frame and jump to move stays paused", async () => {
@@ -822,6 +916,12 @@ for (const profile of (process.env.STUDIO_PROFILES || "desktop,phone").split(","
       await page.evaluate(() => { window.oldPreview = [...document.querySelectorAll(".im-preview :is(video,audio)")]; });
       await press("Practice on this device");
       await ready(page);
+      if (!song) {
+        assert.equal(await button(page, "Share lesson").count(), 0);
+        await press("Lesson options");
+        assert.equal(await button(dialog(), "Copy lesson link").count(), 0);
+        await press("Close");
+      }
       assert.equal(await page.evaluate(() => window.oldPreview.length), song ? 2 : 1);
       assert.ok(await page.evaluate(() => window.oldPreview.every(el => el.paused && !el.getAttribute("src"))));
       await page.waitForFunction(() => !document.querySelector(".st-job")?.textContent.includes("Listening"));
